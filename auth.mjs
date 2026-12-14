@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { passwordPolicy } from './public/portals.js';
 
 const derive = promisify(scrypt);
 const sessionAge = 8 * 60 * 60;
@@ -32,10 +33,10 @@ export function createAuth(db, fail) {
   const byEmail = db.prepare('SELECT id, name, email, role, password_hash, online, phone FROM users WHERE email = ?');
   const attempts = new Map();
 
-  function limit(req, endpoint) {
+  function limit(req, endpoint, identity = req.socket.remoteAddress) {
     const time = Date.now();
     for (const [key, attempt] of attempts) if (attempt.until <= time) attempts.delete(key);
-    const key = `${endpoint}:${req.socket.remoteAddress}`;
+    const key = `${endpoint}:${identity}`;
     const attempt = attempts.get(key) ?? { count: 0, until: time + 60_000 };
     if (attempt.count >= (endpoint === 'login' ? 15 : 8)) fail(429, 'Terlalu banyak percobaan. Tunggu satu menit.');
     attempt.count++;
@@ -56,6 +57,23 @@ export function createAuth(db, fail) {
     const name = typeof value === 'string' ? value.trim() : '';
     if (!name || name.length > 100) fail(400, 'Nama harus berisi 1–100 karakter.');
     return name;
+  }
+  function newPasswordOf(value) {
+    const { minLength, maxLength } = passwordPolicy;
+    if (typeof value !== 'string' || value.length < minLength || value.length > maxLength) {
+      fail(400, `Kata sandi harus berisi ${minLength}–${maxLength} karakter.`);
+    }
+    return value;
+  }
+  async function encodePassword(password) {
+    const salt = randomBytes(16).toString('hex');
+    const hash = await derive(password, salt, 64);
+    return `${salt}:${hash.toString('hex')}`;
+  }
+  async function passwordMatches(password, encoded) {
+    const [salt, expected] = encoded?.split(':') ?? ['0'.repeat(32), '0'.repeat(128)];
+    const hash = await derive(password, salt, 64);
+    return timingSafeEqual(hash, Buffer.from(expected, 'hex'));
   }
   function courierDetails(input) {
     const plateNumber = typeof input.plateNumber === 'string' ? input.plateNumber.trim().replace(/\s+/g, ' ').toUpperCase() : '';
@@ -85,18 +103,16 @@ export function createAuth(db, fail) {
   async function add(input, role) {
     const email = emailOf(input.email);
     const name = nameOf(input.name);
-    const { password } = input;
+    const password = newPasswordOf(input.password);
     const phone = role === 'admin' ? null : mobileOf(input.phone);
-    if (typeof password !== 'string' || password.length < 10 || password.length > 128) fail(400, 'Kata sandi harus berisi 10–128 karakter.');
     if (byEmail.get(email)) fail(409, 'Alamat email sudah terdaftar.');
     const details = role === 'kurir' ? courierDetails(input) : { plateNumber: null, motorcycleType: null };
     const photo = courierPhoto(role === 'kurir' ? input.photo : undefined);
-    const salt = randomBytes(16).toString('hex');
-    const hash = await derive(password, salt, 64);
+    const passwordHash = await encodePassword(password);
     const user = { id: randomUUID(), name, email, role, online: 0, phone, ...details, hasPhoto: Boolean(photo.bytes) };
     const inserted = db.prepare(`INSERT INTO users (id, name, email, role, password_hash, phone, plate_number, motorcycle_type, photo_type, photo)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`)
-      .run(user.id, name, email, role, `${salt}:${hash.toString('hex')}`, phone, details.plateNumber, details.motorcycleType, photo.type, photo.bytes);
+      .run(user.id, name, email, role, passwordHash, phone, details.plateNumber, details.motorcycleType, photo.type, photo.bytes);
     if (!inserted.changes) fail(409, 'Alamat email sudah terdaftar.');
     return role === 'kurir' ? publicCourier(user) : publicUser(user);
   }
@@ -183,12 +199,42 @@ export function createAuth(db, fail) {
       limit(req, 'login');
       const email = emailOf(input.email);
       const password = input.password;
-      if (typeof password !== 'string' || password.length > 128) fail(400, 'Kata sandi tidak valid.');
+      if (typeof password !== 'string' || password.length > passwordPolicy.existingMaxLength) fail(400, 'Kata sandi tidak valid.');
       const user = byEmail.get(email);
-      const [salt, expected] = user?.password_hash.split(':') ?? ['0'.repeat(32), '0'.repeat(128)];
-      const hash = await derive(password, salt, 64);
-      if (!timingSafeEqual(hash, Buffer.from(expected, 'hex')) || user?.role !== portal.role) fail(401, 'Email atau kata sandi salah untuk portal ini.');
-      return start(req, res, portal, user);
+      const matches = await passwordMatches(password, user?.password_hash);
+      const latest = byEmail.get(email);
+      if (!matches || latest?.role !== portal.role || latest.id !== user?.id || latest.password_hash !== user.password_hash) {
+        fail(401, 'Email atau kata sandi salah untuk portal ini.');
+      }
+      return start(req, res, portal, latest);
+    },
+    async changePassword(req, res, portal, session, input, revokeSubscriptions) {
+      const { user, tokenHash } = session;
+      const { currentPassword, confirmPassword } = input;
+      if (typeof currentPassword !== 'string' || !currentPassword || currentPassword.length > passwordPolicy.existingMaxLength) {
+        fail(400, 'Masukkan kata sandi saat ini.');
+      }
+      const password = newPasswordOf(input.newPassword);
+      if (password !== confirmPassword) fail(400, 'Konfirmasi kata sandi baru tidak cocok.');
+      limit(req, 'change-password', user.id);
+      const account = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
+      if (!account || !(await passwordMatches(currentPassword, account.password_hash))) fail(400, 'Kata sandi saat ini salah.');
+      const replacement = await encodePassword(password);
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (current(req, portal)?.tokenHash !== tokenHash) fail(401, 'Silakan masuk untuk melanjutkan.');
+        const updated = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
+          .run(replacement, user.id, account.password_hash);
+        if (!updated.changes) fail(409, 'Kata sandi sudah berubah. Silakan masuk kembali.');
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+        revokeSubscriptions();
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      setCookie(req, res, portal, '', 0);
     },
     clear,
     current

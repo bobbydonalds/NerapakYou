@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
 import { createCustomerPush } from './customer-push.mjs';
 import { createLiveRideRoutes } from './live-ride-route.mjs';
-import { portals } from './public/portals.js';
+import { passwordPolicy, portals } from './public/portals.js';
 
 const dataDir = new URL('./data/', import.meta.url);
 mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(process.env.NERAPAKYOU_DB || fileURLToPath(new URL('app.sqlite', dataDir)));
 const key = process.env.GEOAPIFY_API_KEY;
 const quotes = new Map();
+const chatRetention = 3 * 24 * 60 * 60 * 1000;
 const rideLocationLifetime = 30_000;
 const rideLocationStatuses = new Set(['assigned', 'delivering']);
 const places = [
@@ -36,8 +37,14 @@ try {
   const columns = db.prepare('PRAGMA table_info(orders)').all().map(column => column.name);
   if (!columns.includes('owner_id')) db.exec('ALTER TABLE orders ADD COLUMN owner_id TEXT REFERENCES users(id)');
   if (!columns.includes('courier_id')) db.exec('ALTER TABLE orders ADD COLUMN courier_id TEXT REFERENCES users(id)');
+  if (!columns.includes('chat_expires_at')) {
+    db.exec('ALTER TABLE orders ADD COLUMN chat_expires_at INTEGER');
+    db.prepare(`UPDATE orders SET chat_expires_at = CAST(ROUND(unixepoch(json_extract(data, '$.events[#-1].at'), 'subsec') * 1000) AS INTEGER) + ?
+      WHERE status = 'finished'`).run(chatRetention);
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS orders_owner ON orders(owner_id);
     CREATE INDEX IF NOT EXISTS orders_courier ON orders(courier_id);
+    CREATE INDEX IF NOT EXISTS orders_chat_expiry ON orders(chat_expires_at) WHERE chat_expires_at IS NOT NULL;
     CREATE TABLE IF NOT EXISTS order_messages (
       id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
       courier_id TEXT NOT NULL REFERENCES users(id), sender_id TEXT NOT NULL REFERENCES users(id),
@@ -46,6 +53,8 @@ try {
     );
     CREATE INDEX IF NOT EXISTS order_messages_thread ON order_messages(order_id, courier_id, id);
     CREATE INDEX IF NOT EXISTS order_messages_courier ON order_messages(courier_id, id);
+    CREATE TABLE IF NOT EXISTS order_chat_retention (id INTEGER PRIMARY KEY CHECK(id = 1), last_deleted_message_id INTEGER NOT NULL);
+    INSERT OR IGNORE INTO order_chat_retention VALUES (1, 0);
     CREATE TABLE IF NOT EXISTS order_chat_reads (
       order_id TEXT NOT NULL REFERENCES orders(id), courier_id TEXT NOT NULL REFERENCES users(id),
       reader_id TEXT NOT NULL REFERENCES users(id), last_read_id INTEGER NOT NULL REFERENCES order_messages(id),
@@ -80,8 +89,8 @@ function readOrder(row) {
   const { pin, pinAttempts, ...order } = JSON.parse(row.data);
   return { ...order, id: row.id, status: row.status };
 }
-const save = (order, previous, courierId) => db.prepare('UPDATE orders SET status = ?, data = ?, courier_id = ? WHERE id = ? AND status = ?')
-  .run(order.status, JSON.stringify(order), courierId, order.id, previous).changes;
+const save = (order, previous, courierId, chatExpiresAt) => db.prepare(`UPDATE orders SET status = ?, data = ?, courier_id = ?, chat_expires_at = ?
+  WHERE id = ? AND status = ?`).run(order.status, JSON.stringify(order), courierId, chatExpiresAt, order.id, previous).changes;
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -157,9 +166,9 @@ function contact(value, label) {
   if (!/^\+?[\d ()-]+$/.test(phone) || phone.replace(/\D/g, '').length < 7) fail(400, `Telepon ${label} tidak valid.`);
   return { name, phone };
 }
-function visible(order, role, ownerId) {
+function visible(order, role, ownerId, chatExpiresAt = null) {
   const { rideAssignment, ...data } = order;
-  data.chatAvailable = Boolean(ownerId && order.courier && role !== 'admin');
+  data.chatAvailable = Boolean(ownerId && order.courier && role !== 'admin' && (chatExpiresAt === null || chatExpiresAt > Date.now()));
   if (role === 'kurir' && rideAssignment && (order.status === 'assigned' || order.service !== 'ride' && order.status === 'delivering')) {
     data.rideAssignment = rideAssignment;
   }
@@ -231,12 +240,32 @@ function updateOrderLocation(id, ride, user, input) {
 
 const messagingStatuses = new Set(['assigned', 'delivering', 'issue', 'returning']);
 const chatMessage = row => ({ id: row.id, senderId: row.sender_id, text: row.text, createdAt: row.created_at });
+const expiredChatOrders = 'SELECT id FROM orders WHERE chat_expires_at <= ?';
+
+function purgeExpiredChats(time) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const { lastId } = db.prepare(`SELECT MAX(id) AS lastId FROM order_messages WHERE order_id IN (${expiredChatOrders})`).get(time);
+    if (lastId !== null) {
+      // Preserve increasing message IDs even when the newest messages are deleted.
+      db.prepare('UPDATE order_chat_retention SET last_deleted_message_id = MAX(last_deleted_message_id, ?) WHERE id = 1').run(lastId);
+      db.prepare(`DELETE FROM web_push_outbox WHERE message_id IN (SELECT id FROM order_messages WHERE order_id IN (${expiredChatOrders}))`).run(time);
+      db.prepare(`DELETE FROM order_chat_reads WHERE order_id IN (${expiredChatOrders})`).run(time);
+      db.prepare(`DELETE FROM order_messages WHERE order_id IN (${expiredChatOrders})`).run(time);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
 
 function orderChat(orderId, user, input, markRead = false) {
   if (!['pemesan', 'kurir'].includes(user.role)) fail(404, 'Percakapan tidak ditemukan.');
   db.exec(input ? 'BEGIN IMMEDIATE' : 'BEGIN');
   try {
-    const row = db.prepare('SELECT id, owner_id, courier_id, status FROM orders WHERE id = ?').get(orderId);
+    const row = db.prepare(`SELECT id, owner_id, courier_id, status, chat_expires_at FROM orders WHERE id = ?
+      AND (chat_expires_at IS NULL OR chat_expires_at > ?)`).get(orderId, Date.now());
     if (!row || (user.role === 'pemesan' ? row.owner_id : row.courier_id) !== user.id) fail(404, 'Percakapan tidak ditemukan.');
     if (!row.owner_id || !row.courier_id) fail(409, 'Chat tersedia setelah pesanan diambil kurir.');
     const canSend = messagingStatuses.has(row.status);
@@ -256,14 +285,16 @@ function orderChat(orderId, user, input, markRead = false) {
       const existing = db.prepare(`SELECT * FROM order_messages WHERE order_id = ? AND courier_id = ? AND sender_id = ? AND client_id = ?`)
         .get(row.id, row.courier_id, user.id, clientId);
       if (!existing && !canSend) fail(409, 'Pesanan sudah berakhir. Riwayat chat masih dapat dibaca.');
-      const sent = existing ?? db.prepare(`INSERT INTO order_messages (order_id, courier_id, sender_id, client_id, text, created_at)
-        VALUES (?, ?, ?, ?, ?, ?) RETURNING *`).get(row.id, row.courier_id, user.id, clientId, message, now());
+      const sent = existing ?? db.prepare(`INSERT INTO order_messages (id, order_id, courier_id, sender_id, client_id, text, created_at)
+        VALUES ((SELECT MAX(last_deleted_message_id, COALESCE((SELECT MAX(id) FROM order_messages), 0)) + 1
+          FROM order_chat_retention WHERE id = 1), ?, ?, ?, ?, ?, ?) RETURNING *`).get(row.id, row.courier_id, user.id, clientId, message, now());
       if (!existing && user.role === 'kurir') customerPush.enqueue(row.owner_id, sent.id);
       result = chatMessage(sent);
     } else {
       const messages = db.prepare('SELECT * FROM order_messages WHERE order_id = ? AND courier_id = ? ORDER BY id')
         .all(row.id, row.courier_id).map(chatMessage);
       result = { courierId: row.courier_id, canSend, messages };
+      if (row.chat_expires_at !== null) result.chatExpiresAt = row.chat_expires_at;
     }
     db.exec('COMMIT');
     return result;
@@ -276,7 +307,9 @@ function orderChat(orderId, user, input, markRead = false) {
 function chatInbox(user) {
   if (!['pemesan', 'kurir'].includes(user.role)) fail(404, 'Percakapan tidak ditemukan.');
   const customer = user.role === 'pemesan';
+  const time = Date.now();
   const threads = db.prepare(`SELECT o.id AS orderId, o.courier_id AS courierId, peer.name AS peerName, o.status,
+    ${customer ? 'peer.plate_number' : 'NULL'} AS plateNumber, COALESCE(json_extract(o.data, '$.service'), 'delivery') AS service,
     json_extract(o.data, '$.item') AS item, m.text AS lastText, m.sender_id AS lastSenderId,
     COALESCE(m.created_at, json_extract(o.data, '$.createdAt')) AS updatedAt,
     (SELECT COUNT(*) FROM order_messages AS unread
@@ -288,11 +321,13 @@ function chatInbox(user) {
     )
     LEFT JOIN order_chat_reads AS r ON r.order_id = o.id AND r.courier_id = o.courier_id AND r.reader_id = ?
     WHERE o.${customer ? 'owner_id' : 'courier_id'} = ? AND o.owner_id IS NOT NULL AND o.courier_id IS NOT NULL
-    ORDER BY updatedAt DESC, o.rowid DESC`).all(user.id, user.id, user.id);
+      AND (o.chat_expires_at IS NULL OR o.chat_expires_at > ?)
+    ORDER BY updatedAt DESC, o.rowid DESC`).all(user.id, user.id, user.id, time);
   const incoming = db.prepare(`SELECT COALESCE(MAX(m.id), 0) AS incomingCursor,
     COALESCE(MAX(CASE WHEN o.courier_id = m.courier_id THEN m.id END), 0) AS latestIncomingId
     FROM order_messages AS m JOIN orders AS o ON o.id = m.order_id
-    WHERE m.sender_id <> ? AND ${customer ? 'o.owner_id' : 'm.courier_id'} = ?`).get(user.id, user.id);
+    WHERE m.sender_id <> ? AND ${customer ? 'o.owner_id' : 'm.courier_id'} = ?
+      AND (o.chat_expires_at IS NULL OR o.chat_expires_at > ?)`).get(user.id, user.id, time);
   return { threads, unread: threads.reduce((total, thread) => total + thread.unread, 0), ...incoming };
 }
 function transition(order, user, input, row) {
@@ -356,8 +391,11 @@ function transition(order, user, input, row) {
     if (reason) order.cancelReason = reason;
   }
   order.status = rule[2];
-  order.events.push({ text: reason ? `${rule[3]} — ${reason}` : rule[3], at: now() });
-  if (!save(order, previous, courierId)) fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+  const changedAt = Date.now();
+  order.events.push({ text: reason ? `${rule[3]} — ${reason}` : rule[3], at: new Date(changedAt).toISOString() });
+  if (!save(order, previous, courierId, order.status === 'finished' ? changedAt + chatRetention : null)) {
+    fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+  }
   if (previous !== order.status) liveRideRoutes.clear(order.id);
 }
 
@@ -386,6 +424,12 @@ async function api(req, res, url, path, portal) {
   if (!session) fail(401, 'Silakan masuk untuk melanjutkan.');
   const { user, tokenHash } = session;
   const { role } = user;
+  if (method === 'POST' && path === '/api/password') {
+    await auth.changePassword(req, res, portal, session, await body(req), () => {
+      if (role === 'pemesan') customerPush.dropUserSubscriptions(user.id);
+    });
+    return send(res, {});
+  }
   if (role === 'pemesan') {
     if (method === 'GET' && path === '/api/push') {
       return send(res, { publicKey: customerPush.publicKey });
@@ -438,7 +482,7 @@ async function api(req, res, url, path, portal) {
     const passengerLocation = passengerPhase ? location : null;
     const liveRoute = liveRideRoutes.get(id, order.status, location, order.status === 'assigned' ? order.from : order.to);
     if (role === 'kurir') return send(res, { status: order.status, driverLocation, passengerLocation, liveRoute });
-    return send(res, { ...visible(order, role, row.owner_id), driver: activeDriver ? auth.trackingDriver(activeDriver) : null,
+    return send(res, { ...visible(order, role, row.owner_id, row.chat_expires_at), driver: activeDriver ? auth.trackingDriver(activeDriver) : null,
       driverLocation, liveRoute, ...(service === 'rides' ? { passengerLocation } : {}) });
   }
   const orderLocation = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})\/location$/.exec(path);
@@ -463,7 +507,7 @@ async function api(req, res, url, path, portal) {
       : db.prepare("SELECT * FROM orders WHERE courier_id = ? OR (status = 'waiting' AND owner_id IS NOT NULL) ORDER BY rowid DESC").all(user.id);
     const settings = role === 'admin' ? getSettings() : role === 'kurir' ? { online: user.online } : {};
     const couriers = role === 'admin' ? auth.listCouriers() : [];
-    return send(res, { settings, couriers, orders: rows.map(row => visible(readOrder(row), role, row.owner_id)) });
+    return send(res, { settings, couriers, orders: rows.map(row => visible(readOrder(row), role, row.owner_id, row.chat_expires_at)) });
   }
   if (role === 'admin') {
     const courierBodyLimit = 3 * 1024 * 1024;
@@ -547,7 +591,7 @@ async function api(req, res, url, path, portal) {
         (role === 'kurir' && row.courier_id !== user.id && !queued)) fail(404, 'Pesanan tidak ditemukan.');
     const order = readOrder(row);
     transition(order, user, input, row);
-    return send(res, visible(order, role, row.owner_id));
+    return send(res, visible(order, role, row.owner_id, row.chat_expires_at));
   }
   if (method === 'POST' && path === '/api/online' && role === 'kurir') {
     const { online } = await body(req);
@@ -625,7 +669,7 @@ function localHttps() {
 
 if (process.argv[2] === 'create-admin') {
   const [, , , email, name] = process.argv;
-  const password = randomBytes(18).toString('base64url');
+  const password = randomBytes(passwordPolicy.maxLength).toString('base64url').slice(0, passwordPolicy.maxLength);
   try {
     const admin = await auth.add({ email, name, password }, 'admin');
     console.log(`Email admin: ${admin.email}\nKata sandi: ${password}`);
@@ -634,6 +678,7 @@ if (process.argv[2] === 'create-admin') {
     process.exitCode = 1;
   }
 } else {
+  purgeExpiredChats(Date.now());
   localHttps();
   createServer(handleRequest).listen(port, '127.0.0.1', function () {
     customerPush.start();
@@ -644,6 +689,7 @@ if (process.argv[2] === 'create-admin') {
       const time = Date.now();
       clearStaleLocations.run(time - rideLocationLifetime);
       liveRideRoutes.sweep(time);
+      try { purgeExpiredChats(time); } catch { console.error('Pembersihan chat kedaluwarsa gagal.'); }
     }, rideLocationLifetime).unref();
     console.log(`NerapakYou tersedia di http://127.0.0.1:${this.address().port}`);
   });

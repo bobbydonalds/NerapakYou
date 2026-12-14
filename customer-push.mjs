@@ -113,6 +113,9 @@ export function createCustomerPush(db, fail, deliver = sendNotification) {
     dropSession(tokenHash) {
       db.prepare('DELETE FROM web_push_subscriptions WHERE session_hash = ?').run(tokenHash);
     },
+    dropUserSubscriptions(userId) {
+      db.prepare('DELETE FROM web_push_subscriptions WHERE user_id = ?').run(userId);
+    },
     enqueue(userId, messageId) {
       const time = Date.now();
       db.prepare(`INSERT INTO web_push_outbox (subscription_id, message_id, expires_at, next_attempt_at)

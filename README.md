@@ -28,6 +28,8 @@ Setiap portal hanya menerima akun yang sesuai. Portal pemesan menampilkan menu s
 
 - **Kurir** dibuat oleh admin melalui menu **Akun kurir**. Isi nomor plat dan jenis motor. Foto kurir opsional dan dapat diganti atau dihapus melalui **Edit**. Setelah masuk di `/driver`, kurir memilih **Sedang offline** pada dasbornya untuk mulai menerima pesanan.
 
+Kata sandi baru harus berisi 8–16 karakter. Pemesan dapat memilih **Ganti kata sandi** di **Akun saya**. Admin dan kurir dapat membuka formulir melalui ikon gembok di bagian atas portal. Masukkan kata sandi saat ini, kata sandi baru, dan konfirmasinya. Setelah berhasil, masuk kembali dengan kata sandi baru di perangkat yang digunakan.
+
 Pesanan versi sebelumnya tetap tersimpan dan bisa dilihat admin. Pesanan itu belum terhubung ke akun pemesan sehingga tidak muncul di akun pemesan baru. Admin dapat menugaskan pesanan lama yang masih menunggu kepada kurir.
 
 ## Uji pengantaran
@@ -71,6 +73,8 @@ Secara bawaan server mendengarkan pada loopback. Pemesan melihat pesanan milikny
 ## Web Push untuk pemesan
 
 Dari **Akun saya**, pilih **Aktifkan notifikasi chat** dan setujui permintaan browser. Aktifkan per perangkat. Pemesan menerima notifikasi sistem untuk pesan baru dari kurir yang ditugaskan. Ketika notifikasi diketuk, NerapakYou membuka chat pesanan. Bunyi mengikuti pengaturan perangkat. Pemesan dapat mematikan notifikasi kapan saja dari halaman akun.
+
+Chat dapat dibaca selama tiga hari setelah perjalanan NerapakRide atau pengiriman NerapakSend ditandai **Selesai**. Setelah itu, percakapan hilang dari kedua portal dan server membersihkan pesannya secara otomatis.
 
 Uji lokal dapat menggunakan `http://127.0.0.1:3000` di browser desktop yang mendukung Web Push. Untuk akses dari perangkat lain, tempatkan server di balik HTTPS dan isi `WEB_PUSH_SUBJECT` dengan URL HTTPS situs atau alamat kontak operator berawalan `mailto:`. Server harus tetap berjalan dan bisa menghubungi penyedia push. Di iPhone atau iPad, tambahkan NerapakYou ke Layar Utama sebelum mengaktifkan notifikasi.
 

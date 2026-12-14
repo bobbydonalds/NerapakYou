@@ -61,7 +61,8 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     }
     return result;
   }
-  const password = 'test-account-password';
+  const password = 'test-account-123';
+  const shortPassword = 'akun1234';
   const account = (client, role) => ({ name: client, email: client + '@test.example', password, role, phone: '0812-3456-7890' });
   for (const path of ['/', '/admin', '/driver']) {
     const page = await fetch(origin + path);
@@ -83,13 +84,15 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.equal((await call('legacy', 'login', { email: 'legacy@test.example', password: legacyPassword })).phone, null);
   await call('one', 'register', { ...account('one'), phone: '' }, 400);
   await call('one', 'register', { ...account('one'), phone: '12345' }, 400);
+  await call('one', 'register', { ...account('one'), password: '1234567' }, 400);
+  await call('one', 'register', { ...account('one'), password: '12345678901234567' }, 400);
   const registered = await call('one', 'register', account('one', 'admin'), 201);
   assert.equal(registered.role, 'pemesan');
   assert.equal(registered.phone, '+6281234567890');
   assert.equal((await call('one', 'me')).phone, registered.phone);
   await call('one', 'login', account('one'), 401, {}, '/admin');
   await call('one', 'login', account('one'), 401, {}, '/driver');
-  assert.equal((await call('two', 'register', { ...account('two'), phone: '+6282234567890' }, 201)).phone, '+6282234567890');
+  assert.equal((await call('two', 'register', { ...account('two'), password: shortPassword, phone: '+6282234567890' }, 201)).phone, '+6282234567890');
   const profileInput = { name: 'Pemesan Baru', email: 'baru@test.example', phone: '082345678901' };
   await call('guest', 'profile', profileInput, 401);
   const legacyUpdated = await call('legacy', 'profile', profileInput);
@@ -268,6 +271,8 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   const courierInbox = await call('courier', 'chats');
   assert.equal(courierInbox.unread, 1);
   assert.equal(courierInbox.threads[0].orderId, created.id);
+  assert.equal(courierInbox.threads[0].service, 'delivery');
+  assert.equal(courierInbox.threads[0].plateNumber, null);
   assert.equal(courierInbox.threads[0].lastText, answer.text);
   assert.equal(courierInbox.latestIncomingId, sent.id);
   assert.equal((await call('one', 'chats')).latestIncomingId, answer.id);
@@ -279,6 +284,8 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.equal((await call('one', read, { courierId, lastReadId: answer.id })).lastReadId, answer.id);
   assert.equal((await call('one', read, { courierId, lastReadId: sent.id })).lastReadId, answer.id);
   const readInbox = await call('one', 'chats');
+  assert.equal(readInbox.threads[0].service, 'delivery');
+  assert.equal(readInbox.threads[0].plateNumber, 'KB 1234 AB');
   assert.equal(readInbox.unread, 0);
   assert.equal(readInbox.latestIncomingId, answer.id);
   assert.equal((await call('courier', 'chats')).unread, 1);
@@ -364,7 +371,9 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.equal(finalDelivery.driverLocation, null);
   assert.equal(finalDelivery.liveRoute, null);
   assert.deepEqual(await call('courier', deliverySessions), []);
-  assert.deepEqual(await call('one', messages), { courierId, canSend: false, messages: [sent, answer] });
+  assert.deepEqual(await call('one', messages), {
+    courierId, canSend: false, messages: [sent, answer], chatExpiresAt: Date.parse(delivered.events.at(-1).at) + 3 * 24 * 60 * 60 * 1000
+  });
   await call('courier', messages, { courierId, clientId: 'courier-2', text: 'Pesan setelah selesai.' }, 409);
 
   await t.test('NerapakRide protects passenger details and records cash at the destination', async () => {
@@ -416,6 +425,9 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     const tracked = await call('one', tracking);
     assert.equal(tracked.status, 'assigned');
     assert.deepEqual(tracked.driver, { name: 'courier', phone: '+6281234567890', plateNumber: 'KB 1234 AB', motorcycleType: 'Honda Beat', hasPhoto: true });
+    const rideThread = (await call('one', 'chats')).threads.find(thread => thread.orderId === ride.id);
+    assert.equal(rideThread.service, 'ride');
+    assert.equal(rideThread.plateNumber, 'KB 1234 AB');
     assert.equal(tracked.pin, undefined);
     assert.equal(tracked.rideAssignment, undefined);
     await call('two', tracking + '/photo', null, 404);
@@ -593,6 +605,55 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     assert.equal((await call('one', delivery + '/messages')).canSend, false);
   });
 
+  await t.test('completed chats expire three days after completion and are purged without reusing message IDs', async () => {
+    const completed = await call('one', deliveryTracking);
+    const retention = new DatabaseSync(file);
+    const lastMessageId = 100_000;
+    try {
+      const { chat_expires_at: expiresAt } = retention.prepare('SELECT chat_expires_at FROM orders WHERE id = ?').get(created.id);
+      assert.equal(expiresAt, Date.parse(completed.events.at(-1).at) + 3 * 24 * 60 * 60 * 1000);
+      assert.ok((await call('one', 'chats')).threads.some(thread => thread.orderId === created.id));
+      retention.prepare(`INSERT INTO order_messages (id, order_id, courier_id, sender_id, client_id, text, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(lastMessageId, created.id, courierId, registered.id, 'retention-test', 'Pesan uji', completed.events.at(-1).at);
+      const { id: subscriptionId } = retention.prepare(`INSERT INTO web_push_subscriptions (user_id, session_hash, endpoint, p256dh, auth)
+        VALUES (?, ?, ?, ?, ?) RETURNING id`).get(registered.id, 'retention-test', 'https://fcm.googleapis.com/fcm/send/retention-test', 'test-key', 'test-auth');
+      const time = Date.now();
+      retention.prepare(`INSERT INTO web_push_outbox (subscription_id, message_id, expires_at, next_attempt_at) VALUES (?, ?, ?, ?)`)
+        .run(subscriptionId, lastMessageId, time + 120_000, time + 60_000);
+      retention.prepare('UPDATE orders SET chat_expires_at = ? WHERE id = ?').run(time - 1, created.id);
+
+      assert.equal((await call('one', deliveryTracking)).chatAvailable, false);
+      assert.ok(!(await call('one', 'chats')).threads.some(thread => thread.orderId === created.id));
+      assert.ok(!(await call('courier', 'chats')).threads.some(thread => thread.orderId === created.id));
+      await call('one', messages, null, 404);
+      await call('courier', messages, null, 404);
+
+      const restarted = spawn(process.execPath, ['server.mjs'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+      try {
+        const [ready] = await once(restarted.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+        assert.match(String(ready), /NerapakYou tersedia/);
+        assert.equal(retention.prepare('SELECT COUNT(*) AS count FROM order_messages WHERE order_id = ?').get(created.id).count, 0);
+        assert.equal(retention.prepare('SELECT COUNT(*) AS count FROM order_chat_reads WHERE order_id = ?').get(created.id).count, 0);
+        assert.equal(retention.prepare('SELECT COUNT(*) AS count FROM web_push_outbox WHERE message_id = ?').get(lastMessageId).count, 0);
+      } finally {
+        if (restarted.exitCode === null && restarted.signalCode === null) {
+          const exited = once(restarted, 'exit');
+          restarted.kill();
+          await exited;
+        }
+      }
+      const quote = await call('one', 'quote', { from: created.from, to: created.to });
+      const next = await call('one', 'orders', { ...input, quoteId: quote.id }, 201);
+      const nextPath = `orders/${next.id}`;
+      await call('courier', nextPath, { action: 'accept' });
+      const activeMessage = await call('one', nextPath + '/messages', { courierId, clientId: 'after-purge', text: 'Chat aktif' }, 201);
+      assert.ok(activeMessage.id > lastMessageId);
+      assert.deepEqual((await call('one', nextPath + '/messages')).messages, [activeMessage]);
+    } finally {
+      retention.close();
+    }
+  });
+
   await call('guest', 'push', null, 401);
   await call('courier', 'push', null, 404);
   await call('admin', 'push', null, 404);
@@ -611,4 +672,35 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   await call('one', 'logout', {});
   await call('one', 'state', null, 401, { Cookie: oldCookie });
   await call('two', 'push/subscribe', subscription);
+
+  await t.test('password changes validate the policy and revoke the account sessions in every portal', async () => {
+    const request = (currentPassword, newPassword, confirmPassword = newPassword) => ({ currentPassword, newPassword, confirmPassword });
+    await call('guest', 'password', request('', 'baru1234'), 401);
+    await call('two', 'password', request(shortPassword, 'baru1234'), 403, { 'Sec-Fetch-Site': 'cross-site' });
+    await call('two', 'password', request(shortPassword, 'baru1234'), 401, {}, '/driver');
+    await call('two', 'password', request(shortPassword, '1234567'), 400);
+    await call('two', 'password', request(shortPassword, '12345678901234567'), 400);
+    await call('two', 'password', request(shortPassword, 'baru1234', 'beda1234'), 400);
+    await call('two', 'password', request('keliru123', 'baru1234'), 400);
+    const extra = await call('other-device', 'login', { ...account('two'), password: shortPassword });
+    assert.equal(extra.id, second.id);
+
+    for (const [client, oldPassword, newPassword] of [
+      ['two', shortPassword, 'baru1234'],
+      ['courier', password, 'password-16-baru'],
+      ['admin', adminPassword, 'password-baru']
+    ]) {
+      const token = cookies[client];
+      const accountId = (await call(client, 'me')).id;
+      await call(client, 'password', request(oldPassword, newPassword));
+      assert.equal(await call(client, 'me'), null);
+      assert.equal(await call(client, 'me', null, 200, { Cookie: token }), null);
+      if (client === 'two') {
+        assert.equal(await call('other-device', 'me'), null);
+        await call('legacy', 'push/subscribe', subscription);
+      }
+      assert.equal((await call(client, 'login', { ...account(client), password: newPassword })).id, accountId);
+      await call(client, 'password', request(oldPassword, 'uji-baru123'), 400);
+    }
+  });
 });
