@@ -3,8 +3,13 @@ import { promisify } from 'node:util';
 
 const derive = promisify(scrypt);
 const sessionAge = 8 * 60 * 60;
+const photoLimit = 2 * 1024 * 1024;
 const hashToken = token => createHash('sha256').update(token).digest('hex');
 const publicUser = ({ id, name, email, role, phone, online }) => ({ id, name, email, role, phone, online: Boolean(online) });
+const courierFields = 'id, name, email, role, phone, online, plate_number AS plateNumber, motorcycle_type AS motorcycleType, photo IS NOT NULL AS hasPhoto';
+const publicCourier = row => ({
+  ...publicUser(row), plateNumber: row.plateNumber, motorcycleType: row.motorcycleType, hasPhoto: Boolean(row.hasPhoto)
+});
 
 export function createAuth(db, fail) {
   db.exec(`CREATE TABLE IF NOT EXISTS users (
@@ -15,15 +20,16 @@ export function createAuth(db, fail) {
   CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires);`);
   db.exec('BEGIN IMMEDIATE');
   try {
-    if (!db.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'phone')) {
-      db.exec('ALTER TABLE users ADD COLUMN phone TEXT');
+    const columns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
+    for (const [column, type] of [['phone', 'TEXT'], ['plate_number', 'TEXT'], ['motorcycle_type', 'TEXT'], ['photo_type', 'TEXT'], ['photo', 'BLOB']]) {
+      if (!columns.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
     }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
-  const byEmail = db.prepare('SELECT * FROM users WHERE email = ?');
+  const byEmail = db.prepare('SELECT id, name, email, role, password_hash, online, phone FROM users WHERE email = ?');
   const attempts = new Map();
 
   function limit(req, endpoint) {
@@ -51,6 +57,31 @@ export function createAuth(db, fail) {
     if (!name || name.length > 100) fail(400, 'Nama harus berisi 1–100 karakter.');
     return name;
   }
+  function courierDetails(input) {
+    const plateNumber = typeof input.plateNumber === 'string' ? input.plateNumber.trim().replace(/\s+/g, ' ').toUpperCase() : '';
+    if (!/^[A-Z0-9 -]{2,20}$/.test(plateNumber) || !/\d/.test(plateNumber)) fail(400, 'Masukkan nomor plat yang valid, misalnya KB 1234 AB.');
+    const motorcycleType = typeof input.motorcycleType === 'string' ? input.motorcycleType.trim() : '';
+    if (!motorcycleType || motorcycleType.length > 80) fail(400, 'Jenis motor harus berisi 1–80 karakter.');
+    return { plateNumber, motorcycleType };
+  }
+  function courierPhoto(value) {
+    if (value === undefined || value === null) return { bytes: null, type: null };
+    if (typeof value !== 'string' || !value) fail(400, 'Foto tidak valid.');
+    if (value.length > Math.ceil(photoLimit / 3) * 4) fail(413, 'Ukuran foto maksimal 2 MB.');
+    const bytes = Buffer.from(value, 'base64');
+    if (bytes.toString('base64') !== value) fail(400, 'Foto tidak valid.');
+    if (bytes.length > photoLimit) fail(413, 'Ukuran foto maksimal 2 MB.');
+    if (bytes.length >= 33 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) && bytes.toString('ascii', 12, 16) === 'IHDR') {
+      return { bytes, type: 'image/png' };
+    }
+    if (bytes.length >= 12 && bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')) && bytes.subarray(-2).equals(Buffer.from('ffd9', 'hex'))) {
+      return { bytes, type: 'image/jpeg' };
+    }
+    if (bytes.length >= 20 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' && bytes.readUInt32LE(4) + 8 === bytes.length) {
+      return { bytes, type: 'image/webp' };
+    }
+    fail(400, 'Gunakan foto JPG, PNG, atau WebP.');
+  }
   async function add(input, role) {
     const email = emailOf(input.email);
     const name = nameOf(input.name);
@@ -58,13 +89,16 @@ export function createAuth(db, fail) {
     const phone = role === 'admin' ? null : mobileOf(input.phone);
     if (typeof password !== 'string' || password.length < 10 || password.length > 128) fail(400, 'Kata sandi harus berisi 10–128 karakter.');
     if (byEmail.get(email)) fail(409, 'Alamat email sudah terdaftar.');
+    const details = role === 'kurir' ? courierDetails(input) : { plateNumber: null, motorcycleType: null };
+    const photo = courierPhoto(role === 'kurir' ? input.photo : undefined);
     const salt = randomBytes(16).toString('hex');
     const hash = await derive(password, salt, 64);
-    const user = { id: randomUUID(), name, email, role, online: 0, phone };
-    const inserted = db.prepare('INSERT INTO users (id, name, email, role, password_hash, phone) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING')
-      .run(user.id, name, email, role, `${salt}:${hash.toString('hex')}`, phone);
+    const user = { id: randomUUID(), name, email, role, online: 0, phone, ...details, hasPhoto: Boolean(photo.bytes) };
+    const inserted = db.prepare(`INSERT INTO users (id, name, email, role, password_hash, phone, plate_number, motorcycle_type, photo_type, photo)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`)
+      .run(user.id, name, email, role, `${salt}:${hash.toString('hex')}`, phone, details.plateNumber, details.motorcycleType, photo.type, photo.bytes);
     if (!inserted.changes) fail(409, 'Alamat email sudah terdaftar.');
-    return publicUser(user);
+    return role === 'kurir' ? publicCourier(user) : publicUser(user);
   }
   function requestToken(req, portal) {
     const prefix = `nerapak_session_${portal.role}=`;
@@ -100,6 +134,31 @@ export function createAuth(db, fail) {
   }
   return {
     add,
+    listCouriers() {
+      return db.prepare(`SELECT ${courierFields} FROM users WHERE role = 'kurir' ORDER BY name, email`).all().map(publicCourier);
+    },
+    trackingDriver(id) {
+      const driver = db.prepare(`SELECT name, phone, plate_number AS plateNumber, motorcycle_type AS motorcycleType,
+        photo IS NOT NULL AS hasPhoto FROM users WHERE id = ? AND role = 'kurir'`).get(id);
+      return driver ? { ...driver, hasPhoto: Boolean(driver.hasPhoto) } : null;
+    },
+    getCourierPhoto(id) {
+      const image = db.prepare("SELECT photo_type AS type, photo AS bytes FROM users WHERE id = ? AND role = 'kurir'").get(id);
+      if (!image?.bytes) fail(404, 'Foto kurir tidak ditemukan.');
+      return image;
+    },
+    updateCourier(id, input) {
+      const phone = mobileOf(input.phone);
+      const { plateNumber, motorcycleType } = courierDetails(input);
+      const photo = courierPhoto(input.photo);
+      const changePhoto = Number(Object.hasOwn(input, 'photo'));
+      const courier = db.prepare(`UPDATE users SET phone = ?, plate_number = ?, motorcycle_type = ?,
+        photo_type = CASE WHEN ? THEN ? ELSE photo_type END, photo = CASE WHEN ? THEN ? ELSE photo END
+        WHERE id = ? AND role = 'kurir' RETURNING ${courierFields}`)
+        .get(phone, plateNumber, motorcycleType, changePhoto, photo.type, changePhoto, photo.bytes, id);
+      if (!courier) fail(404, 'Akun kurir tidak ditemukan.');
+      return publicCourier(courier);
+    },
     updateCustomerProfile(id, input) {
       const name = nameOf(input.name);
       const email = emailOf(input.email);

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,8 @@ mkdirSync(dataDir, { recursive: true });
 const db = new DatabaseSync(process.env.NERAPAKYOU_DB || fileURLToPath(new URL('app.sqlite', dataDir)));
 const key = process.env.GEOAPIFY_API_KEY;
 const quotes = new Map();
+const rideLocationLifetime = 30_000;
+const rideLocationStatuses = new Set(['assigned', 'delivering']);
 const places = [
   { name: 'Monumen Nasional', address: 'Gambir, Jakarta Pusat', lat: -6.17539, lon: 106.82715 },
   { name: 'Bundaran HI', address: 'Menteng, Jakarta Pusat', lat: -6.19492, lon: 106.8229 },
@@ -48,6 +50,17 @@ try {
       reader_id TEXT NOT NULL REFERENCES users(id), last_read_id INTEGER NOT NULL REFERENCES order_messages(id),
       PRIMARY KEY (order_id, courier_id, reader_id)
     );
+    CREATE TABLE IF NOT EXISTS ride_locations (
+      order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+      share_id TEXT NOT NULL, lat REAL, lon REAL, accuracy REAL, observed_at INTEGER
+    );
+    CREATE TRIGGER IF NOT EXISTS clear_ride_location
+    AFTER UPDATE OF status, courier_id ON orders
+    WHEN NEW.courier_id IS NOT OLD.courier_id OR NEW.status NOT IN ('assigned', 'delivering')
+    BEGIN DELETE FROM ride_locations WHERE order_id = OLD.id; END;
+    UPDATE orders SET data = json_set(data, '$.rideAssignment', lower(hex(randomblob(16))))
+    WHERE owner_id IS NOT NULL AND courier_id IS NOT NULL AND status IN ('assigned', 'delivering', 'issue')
+      AND json_extract(data, '$.rideAssignment') IS NULL;
     COMMIT`);
 } catch (error) {
   db.exec('ROLLBACK');
@@ -56,7 +69,10 @@ try {
 const customerPush = createCustomerPush(db, fail);
 const getSettings = () => db.prepare('SELECT base, per_km, minimum FROM settings WHERE id = 1').get();
 const now = () => new Date().toISOString();
-const readOrder = row => ({ ...JSON.parse(row.data), id: row.id, status: row.status });
+function readOrder(row) {
+  const { pin, pinAttempts, ...order } = JSON.parse(row.data);
+  return { ...order, id: row.id, status: row.status };
+}
 const save = (order, previous, courierId) => db.prepare('UPDATE orders SET status = ?, data = ?, courier_id = ? WHERE id = ? AND status = ?')
   .run(order.status, JSON.stringify(order), courierId, order.id, previous).changes;
 
@@ -67,13 +83,17 @@ function send(res, data, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 }
-async function body(req) {
+function sendPhoto(res, { bytes, type }) {
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': bytes.byteLength, 'Cache-Control': 'no-store' });
+  res.end(bytes);
+}
+async function body(req, limit = 32_768) {
   if (req.headers['content-type'] !== 'application/json') fail(415, 'Format permintaan tidak didukung.');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 32_768) fail(413, 'Permintaan terlalu besar.');
+    if (size > limit) fail(413, 'Permintaan terlalu besar.');
     chunks.push(chunk);
   }
   try {
@@ -114,7 +134,7 @@ async function estimate(a, b) {
   const direct = distance(a, b);
   if (direct < 20) fail(400, 'Titik jemput dan tujuan harus berjarak minimal 20 meter.');
   if (!key) return { meters: Math.round(direct), geometry: [[[a.lon, a.lat], [b.lon, b.lat]]], mode: 'demo' };
-  const result = await geo('routing', { waypoints: `${a.lat},${a.lon}|${b.lat},${b.lon}`, mode: 'motorcycle', units: 'metric' });
+  const result = await geo('routing', { waypoints: `${a.lat},${a.lon}|${b.lat},${b.lon}`, mode: 'motorcycle', type: 'short', units: 'metric' });
   const route = result.features?.[0];
   const meters = route?.properties?.distance;
   if (!(meters > 0) || !['LineString', 'MultiLineString'].includes(route.geometry?.type)) fail(422, 'Rute jalan tidak ditemukan. Coba titik lain.');
@@ -127,14 +147,68 @@ function contact(value, label) {
   return { name, phone };
 }
 function visible(order, role, ownerId) {
-  const { pin, pinAttempts, ...data } = order;
+  const { rideAssignment, ...data } = order;
   data.chatAvailable = Boolean(ownerId && order.courier && role !== 'admin');
-  if (role === 'pemesan' && order.status === 'delivering') return { ...data, pin };
+  if (role === 'kurir' && rideAssignment && rideLocationStatuses.has(order.status)) data.rideAssignment = rideAssignment;
   if (role === 'kurir' && order.status === 'waiting') {
     const { id, status, total, meters, mode, createdAt } = data;
-    return { id, status, total, meters, mode, createdAt, item: 'Pengiriman barang', events: [] };
+    const service = order.service === 'ride' ? { service: 'ride', item: 'NerapakRide' } : { item: 'Pengiriman barang' };
+    return { id, status, total, meters, mode, createdAt, ...service, events: [] };
   }
   return data;
+}
+
+function activeRideLocation(order) {
+  if (!rideLocationStatuses.has(order.status)) return null;
+  const time = Date.now();
+  const location = db.prepare(`SELECT lat, lon, accuracy, observed_at AS observedAt FROM ride_locations
+    WHERE order_id = ? AND observed_at > ?`).get(order.id, time - rideLocationLifetime);
+  if (!location) return null;
+  const destination = order.status === 'assigned' ? order.from : order.to;
+  return { ...location, expiresInMs: location.observedAt + rideLocationLifetime - time,
+    distanceMeters: Math.round(distance(location, destination)) };
+}
+
+function updateOrderLocation(id, ride, user, input) {
+  const { action, assignment, shareId } = input;
+  if (!['start', 'update', 'stop'].includes(action) || typeof shareId !== 'string' || !/^[a-f0-9-]{36}$/.test(shareId)) {
+    fail(400, 'Sesi berbagi lokasi tidak valid.');
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db.prepare('SELECT * FROM orders WHERE id = ? AND courier_id = ? AND owner_id IS NOT NULL').get(id, user.id);
+    const order = row && readOrder(row);
+    if (!order || (order.service === 'ride') !== ride) fail(404, 'Pesanan tidak ditemukan.');
+    if (!rideLocationStatuses.has(order.status) || !order.rideAssignment || assignment !== order.rideAssignment) {
+      fail(409, 'Berbagi lokasi untuk penugasan ini sudah berakhir.');
+    }
+    if (action === 'stop') {
+      db.prepare('DELETE FROM ride_locations WHERE order_id = ? AND share_id = ?').run(id, shareId);
+    } else {
+      const { lat, lon } = coordinates(input);
+      const { accuracy, ageMs } = input;
+      if (!Number.isFinite(accuracy) || accuracy < 0 || !Number.isSafeInteger(ageMs) || ageMs < 0 || ageMs > 20_000) {
+        fail(400, 'Posisi GPS tidak valid atau sudah terlalu lama.');
+      }
+      const observedAt = Date.now() - ageMs;
+      if (action === 'start') {
+        db.prepare(`INSERT INTO ride_locations VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(order_id) DO UPDATE SET share_id = excluded.share_id, lat = excluded.lat,
+            lon = excluded.lon, accuracy = excluded.accuracy, observed_at = excluded.observed_at`).run(id, shareId, lat, lon, accuracy, observedAt);
+      } else {
+        const current = db.prepare('SELECT share_id, observed_at FROM ride_locations WHERE order_id = ?').get(id);
+        if (current?.share_id !== shareId) fail(409, 'Sesi berbagi lokasi sudah berakhir.');
+        if (current.observed_at === null || observedAt >= current.observed_at) {
+          db.prepare('UPDATE ride_locations SET lat = ?, lon = ?, accuracy = ?, observed_at = ? WHERE order_id = ?')
+            .run(lat, lon, accuracy, observedAt, id);
+        }
+      }
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 const messagingStatuses = new Set(['assigned', 'delivering', 'issue', 'returning']);
@@ -207,22 +281,32 @@ function transition(order, user, input, row) {
   const { role } = user;
   const { action } = input;
   const previous = order.status;
+  const ride = order.service === 'ride';
+  const mustReturn = !ride && ['delivering', 'issue'].includes(previous);
   const rules = {
-    accept: ['kurir', 'waiting', 'assigned', 'Kurir menerima pesanan'],
-    assign: ['admin', 'waiting', 'assigned', 'Admin menugaskan kurir'],
+    accept: ['kurir', 'waiting', 'assigned', ride ? 'Pengemudi menerima pesanan' : 'Kurir menerima pesanan'],
+    assign: ['admin', 'waiting', 'assigned', ride ? 'Admin menugaskan pengemudi' : 'Admin menugaskan kurir'],
     release: ['admin', 'assigned', 'waiting', 'Pesanan dikembalikan ke antrean'],
-    pickup: ['kurir', 'assigned', 'delivering', 'Barang dijemput dan tunai diterima'],
-    complete: ['kurir', 'delivering', 'finished', 'Barang diserahkan dengan PIN'],
-    issue: ['kurir', 'delivering', 'issue', 'Kurir melaporkan kendala'],
-    retry: ['admin', 'issue', 'delivering', 'Admin meminta percobaan ulang'],
+    pickup: ['kurir', 'assigned', 'delivering', ride ? 'Penumpang dijemput dan perjalanan dimulai' : 'Barang dijemput dan tunai diterima'],
+    complete: ['kurir', 'delivering', 'finished', ride ? 'Perjalanan selesai dan tunai diterima' : 'Barang diserahkan'],
+    issue: ['kurir', 'delivering', 'issue', ride ? 'Pengemudi melaporkan kendala' : 'Kurir melaporkan kendala'],
+    retry: ['admin', 'issue', 'delivering', ride ? 'Admin melanjutkan perjalanan' : 'Admin meminta percobaan ulang'],
     return: ['admin', 'issue', 'returning', 'Admin meminta pengembalian barang'],
-    returned: ['kurir', 'returning', 'returned', 'Barang dikembalikan ke pengirim'],
+    returned: ['kurir', 'returning', order.cancelledByCourier ? 'cancelled' : 'returned', 'Barang dikembalikan ke pengirim'],
     cancel: ['pemesan', 'waiting', 'cancelled', 'Pemesan membatalkan pesanan'],
-    adminCancel: ['admin', 'waiting', 'cancelled', 'Admin membatalkan pesanan']
+    courierCancel: ['kurir', ['assigned', 'delivering', 'issue'], mustReturn ? 'returning' : 'cancelled',
+      mustReturn ? 'Kurir membatalkan pengiriman dan akan mengembalikan barang ke pengirim' : ride ? 'Pengemudi membatalkan pesanan' : 'Kurir membatalkan pesanan'],
+    adminCancel: ['admin', ride ? ['waiting', 'assigned', 'issue'] : 'waiting', 'Admin membatalkan pesanan']
   };
   const rule = Object.hasOwn(rules, action) && rules[action];
   if (!rule || role !== rule[0]) fail(403, 'Tindakan tidak tersedia untuk peran ini.');
-  if (previous !== rule[1]) fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+  if (action === 'complete' && previous === 'finished') return;
+  if (ride && ['return', 'returned'].includes(action)) fail(409, 'Pengembalian barang tidak berlaku untuk NerapakRide.');
+  const allowedStatuses = Array.isArray(rule[1]) ? rule[1] : [rule[1]];
+  if (!allowedStatuses.includes(previous)) {
+    if (action === 'cancel' && messagingStatuses.has(previous)) fail(409, 'Pesanan sudah diterima. Minta pembatalan lewat chat.');
+    fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+  }
   let courierId = row.courier_id;
   if (['assign', 'accept'].includes(action)) {
     const id = action === 'accept' ? user.id : field(input.courierId, 'Kurir', 36);
@@ -230,30 +314,31 @@ function transition(order, user, input, row) {
     if (!courier?.online) fail(409, 'Pilih kurir yang sedang online.');
     courierId = courier.id;
     order.courier = courier.name;
+    if (row.owner_id) order.rideAssignment = randomBytes(16).toString('hex');
   }
   if (action === 'release') {
     courierId = null;
     order.courier = null;
+    delete order.rideAssignment;
   }
-  if (action === 'pickup') {
+  if (action === 'pickup' && ride && input.boarded !== true) fail(400, 'Konfirmasi bahwa penumpang sudah naik.');
+  if (action === 'pickup' && !ride) {
     if (input.cash !== true) fail(400, 'Konfirmasi penerimaan uang tunai terlebih dahulu.');
     order.paidAt = now();
   }
-  if (action === 'complete') {
-    if (!order.paidAt) fail(409, 'Pembayaran tunai belum tercatat.');
-    const time = Date.now();
-    const attempts = order.pinAttempts?.until > time ? order.pinAttempts : { count: 0, until: time + 15 * 60_000 };
-    if (attempts.count >= 5) fail(429, 'Terlalu banyak percobaan PIN. Coba lagi dalam 15 menit.');
-    if (input.pin !== order.pin) {
-      order.pinAttempts = { ...attempts, count: attempts.count + 1 };
-      save(order, previous, courierId);
-      fail(400, 'PIN serah terima salah.');
-    }
-    delete order.pinAttempts;
+  if (action === 'complete' && ride) order.paidAt ??= now();
+  let reason = '';
+  if (action === 'issue') {
+    reason = field(input.reason, 'Alasan kendala', 300);
+    order.issue = reason;
   }
-  if (action === 'issue') order.issue = field(input.reason, 'Alasan kendala', 300);
+  if (action === 'courierCancel') {
+    reason = field(input.reason, 'Alasan pembatalan', 300, false);
+    order.cancelledByCourier = true;
+    if (reason) order.cancelReason = reason;
+  }
   order.status = rule[2];
-  order.events.push({ text: action === 'issue' ? `${rule[3]} — ${order.issue}` : rule[3], at: now() });
+  order.events.push({ text: reason ? `${rule[3]} — ${reason}` : rule[3], at: now() });
   if (!save(order, previous, courierId)) fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
 }
 
@@ -299,6 +384,24 @@ async function api(req, res, url, path, portal) {
     }
   }
   if (method === 'GET' && path === '/api/chats') return send(res, chatInbox(user));
+  const trackingPath = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})(\/photo)?$/.exec(path);
+  if (method === 'GET' && trackingPath && role === 'pemesan') {
+    const [, service, id, photo] = trackingPath;
+    const row = db.prepare('SELECT * FROM orders WHERE id = ? AND owner_id = ?').get(id, user.id);
+    const order = row && readOrder(row);
+    if (!order || (order.service === 'ride') !== (service === 'rides')) fail(404, 'Pesanan tidak ditemukan.');
+    const activeDriver = messagingStatuses.has(order.status) ? row.courier_id : null;
+    if (photo) {
+      if (!activeDriver) fail(404, 'Foto pengemudi tidak tersedia.');
+      return sendPhoto(res, auth.getCourierPhoto(activeDriver));
+    }
+    return send(res, { ...visible(order, role, row.owner_id), driver: activeDriver ? auth.trackingDriver(activeDriver) : null, driverLocation: activeRideLocation(order) });
+  }
+  const orderLocation = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})\/location$/.exec(path);
+  if (method === 'POST' && orderLocation && role === 'kurir') {
+    updateOrderLocation(orderLocation[2], orderLocation[1] === 'rides', user, await body(req));
+    return send(res, {});
+  }
   if (method === 'POST' && path === '/api/profile' && role === 'pemesan') {
     return send(res, auth.updateCustomerProfile(user.id, await body(req)));
   }
@@ -307,10 +410,17 @@ async function api(req, res, url, path, portal) {
       : role === 'pemesan' ? db.prepare('SELECT * FROM orders WHERE owner_id = ? ORDER BY rowid DESC').all(user.id)
       : db.prepare("SELECT * FROM orders WHERE courier_id = ? OR (status = 'waiting' AND owner_id IS NOT NULL) ORDER BY rowid DESC").all(user.id);
     const settings = role === 'admin' ? getSettings() : role === 'kurir' ? { online: user.online } : {};
-    const couriers = role === 'admin' ? db.prepare("SELECT id, name, email, phone, online FROM users WHERE role = 'kurir' ORDER BY name, email").all() : [];
+    const couriers = role === 'admin' ? auth.listCouriers() : [];
     return send(res, { settings, couriers, orders: rows.map(row => visible(readOrder(row), role, row.owner_id)) });
   }
-  if (method === 'POST' && path === '/api/couriers' && role === 'admin') return send(res, await auth.add(await body(req), 'kurir'), 201);
+  if (role === 'admin') {
+    const courierBodyLimit = 3 * 1024 * 1024;
+    if (method === 'POST' && path === '/api/couriers') return send(res, await auth.add(await body(req, courierBodyLimit), 'kurir'), 201);
+    const courier = /^\/api\/couriers\/([a-f0-9-]{36})$/.exec(path);
+    if (method === 'POST' && courier) return send(res, auth.updateCourier(courier[1], await body(req, courierBodyLimit)));
+    const courierPhoto = /^\/api\/couriers\/([a-f0-9-]{36})\/photo$/.exec(path);
+    if (method === 'GET' && courierPhoto) return sendPhoto(res, auth.getCourierPhoto(courierPhoto[1]));
+  }
   const courierPhone = /^\/api\/couriers\/([a-f0-9-]{36})\/phone$/.exec(path);
   if (method === 'POST' && courierPhone && role === 'admin') {
     const { phone } = await body(req);
@@ -336,28 +446,36 @@ async function api(req, res, url, path, portal) {
   }
   if (method === 'POST' && path === '/api/quote' && role === 'pemesan') {
     const input = await body(req);
+    const { service = 'delivery' } = input;
+    if (!['delivery', 'ride'].includes(service)) fail(400, 'Layanan tidak tersedia.');
     const from = point(input.from);
     const to = point(input.to);
     const route = await estimate(from, to);
     const tariff = getSettings();
-    const total = Math.max(tariff.minimum, tariff.base + Math.ceil(route.meters * tariff.per_km / 1000));
+    const fare = Math.max(tariff.minimum, tariff.base + route.meters * tariff.per_km / 1000);
+    const total = Math.ceil(fare / 500) * 500;
     for (const [id, quote] of quotes) if (quote.expires <= Date.now()) quotes.delete(id);
-    const quote = { id: randomUUID(), from, to, ...route, total, expires: Date.now() + 10 * 60_000 };
+    const quote = { id: randomUUID(), service, from, to, ...route, total, expires: Date.now() + 10 * 60_000 };
     quotes.set(quote.id, { ...quote, tokenHash });
     return send(res, quote);
   }
   if (method === 'POST' && path === '/api/orders' && role === 'pemesan') {
     const input = await body(req);
+    const { service = 'delivery' } = input;
     const quote = quotes.get(input.quoteId);
-    if (!quote || quote.tokenHash !== tokenHash || quote.expires <= Date.now()) fail(409, 'Estimasi kedaluwarsa. Hitung ongkir kembali.');
+    if (!quote || quote.tokenHash !== tokenHash || quote.expires <= Date.now()) fail(409, 'Estimasi kedaluwarsa. Hitung tarif kembali.');
+    if (service !== quote.service) fail(409, 'Estimasi tidak sesuai layanan. Hitung tarif kembali.');
+    const details = service === 'ride'
+      ? { service, item: 'NerapakRide', passenger: contact(input.passenger, 'penumpang') }
+      : { item: field(input.item, 'Jenis barang', 80), sender: contact(input.sender, 'pengirim'), recipient: contact(input.recipient, 'penerima') };
     const id = `NY-${randomUUID().split('-')[0].toUpperCase()}`;
     const order = {
       id, status: 'waiting', from: quote.from, to: quote.to, meters: quote.meters, geometry: quote.geometry,
-      mode: quote.mode, total: quote.total, sender: contact(input.sender, 'pengirim'), recipient: contact(input.recipient, 'penerima'),
+      mode: quote.mode, total: quote.total, ...details,
       pickupNote: field(input.pickupNote, 'Catatan alamat jemput', 250, false),
       destinationNote: field(input.destinationNote, 'Catatan alamat tujuan', 250, false),
-      item: field(input.item, 'Jenis barang', 80), note: field(input.note, 'Catatan', 300, false),
-      pin: String(randomInt(1000, 10000)), createdAt: now(), events: [{ text: 'Pesanan dibuat', at: now() }]
+      note: field(input.note, 'Catatan', 300, false),
+      createdAt: now(), events: [{ text: 'Pesanan dibuat', at: now() }]
     };
     db.prepare('INSERT INTO orders (id, status, data, owner_id) VALUES (?, ?, ?, ?)').run(id, order.status, JSON.stringify(order), user.id);
     quotes.delete(quote.id);
@@ -397,6 +515,7 @@ async function api(req, res, url, path, portal) {
 const assets = { '/app.js': ['app.js', 'text/javascript'], '/portals.js': ['portals.js', 'text/javascript'], '/map.js': ['map.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'], '/delivery-hero.png': ['delivery-hero.png', 'image/png'],
   '/customer-push.js': ['customer-push.js', 'text/javascript'], '/sw.js': ['sw.js', 'text/javascript'],
+  '/ride-location.js': ['ride-location.js', 'text/javascript'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
   '/app-icon-192.png': ['app-icon-192.png', 'image/png'], '/app-icon-512.png': ['app-icon-512.png', 'image/png'] };
 const port = Number(process.env.PORT || 3000);
@@ -413,8 +532,11 @@ async function handleRequest(req, res) {
     const asset = Object.hasOwn(portals, pagePath) ? ['index.html', 'text/html'] : Object.hasOwn(assets, url.pathname) && assets[url.pathname];
     if (!asset || req.method !== 'GET') fail(404, 'Halaman tidak ditemukan.');
     const [file, type] = asset;
+    const content = readFileSync(new URL(`./public/${file}`, import.meta.url));
     res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-cache' });
-    res.end(readFileSync(new URL(`./public/${file}`, import.meta.url)));
+    res.end(pagePath === '/' ? content.toString('utf8').replace(
+      'initial-scale=1', 'initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover'
+    ) : content);
   } catch (error) {
     if (!error.status) console.error(error);
     if (!res.headersSent) send(res, { error: error.status ? error.message : 'Terjadi kesalahan pada server.' }, error.status || 500);
@@ -463,6 +585,10 @@ if (process.argv[2] === 'create-admin') {
   localHttps();
   createServer(handleRequest).listen(port, '127.0.0.1', function () {
     customerPush.start();
+    const clearStaleLocations = db.prepare(`UPDATE ride_locations SET lat = NULL, lon = NULL, accuracy = NULL, observed_at = NULL
+      WHERE observed_at <= ?`);
+    clearStaleLocations.run(Date.now() - rideLocationLifetime);
+    setInterval(() => clearStaleLocations.run(Date.now() - rideLocationLifetime), rideLocationLifetime).unref();
     console.log(`NerapakYou tersedia di http://127.0.0.1:${this.address().port}`);
   });
 }

@@ -44,15 +44,29 @@ function drawSchematic(canvas) {
   ctx.restore();
 }
 
-export function createMap(root, { tileKey, onPoint }) {
+export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker }) {
   root.innerHTML = `<canvas class="map-drawing" aria-hidden="true"></canvas><div class="tiles" aria-hidden="true"></div><canvas class="map-route" aria-hidden="true"></canvas><div class="pins"></div><span class="map-source">Skema peta · memuat peta jalan</span><div class="zoom"><button type="button" data-zoom="1" aria-label="Perbesar peta">+</button><button type="button" data-zoom="-1" aria-label="Perkecil peta">−</button></div>`;
   root.tabIndex = 0;
-  root.setAttribute('aria-label', 'Peta rute. Gunakan tombol panah untuk menggeser, Enter untuk memilih titik tengah.');
+  root.setAttribute('aria-label', onPoint
+    ? 'Peta rute. Gunakan tombol panah untuk menggeser, Enter untuk memilih titik tengah.'
+    : 'Peta rute. Gunakan tombol panah untuk menggeser.');
   const drawing = root.querySelector('.map-drawing');
   const overlay = root.querySelector('.map-route');
   const tiles = root.querySelector('.tiles');
   const pins = root.querySelector('.pins');
   const source = root.querySelector('.map-source');
+  const markerLabels = { from: 'A', to: 'B' };
+  if (driverMarker) markerLabels.driver = driverMarker;
+  const markers = Object.fromEntries(Object.entries(markerLabels).map(([kind, label]) => {
+    const pin = document.createElement('span');
+    pin.className = `pin ${kind}`;
+    pin.innerHTML = label;
+    pin.hidden = true;
+    pin.setAttribute('aria-hidden', 'true');
+    if (onMovePoint) pin.dataset.pin = kind;
+    pins.append(pin);
+    return [kind, pin];
+  }));
   let zoom = 15;
   let focus = center;
   let points = {};
@@ -60,8 +74,11 @@ export function createMap(root, { tileKey, onPoint }) {
   let mode = '';
   let origin;
   let drag;
+  let pinch;
+  let viewRevision = 0;
   let sawTile = false;
   const cache = new Map();
+  const pointers = new Map();
   const attribution = `<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>${tileKey ? ' · <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>' : ''}`;
   function paint() {
     const { clientWidth: w, clientHeight: h } = root;
@@ -76,15 +93,17 @@ export function createMap(root, { tileKey, onPoint }) {
       }
     }
     const active = new Set();
-    const world = 2 ** zoom;
-    for (let y = Math.floor(origin.y / 256); y <= Math.floor((origin.y + h) / 256); y++) {
+    const tileZoom = Math.round(zoom);
+    const scaledTileSize = tileSize * 2 ** (zoom - tileZoom);
+    const world = 2 ** tileZoom;
+    for (let y = Math.floor(origin.y / scaledTileSize); y <= Math.floor((origin.y + h) / scaledTileSize); y++) {
       if (y < 0 || y >= world) continue;
-      for (let x = Math.floor(origin.x / 256); x <= Math.floor((origin.x + w) / 256); x++) {
-        const id = `${zoom}/${x}/${y}`;
+      for (let x = Math.floor(origin.x / scaledTileSize); x <= Math.floor((origin.x + w) / scaledTileSize); x++) {
+        const id = `${tileZoom}/${x}/${y}`;
         active.add(id);
         let tile = cache.get(id);
         if (!tile) {
-          const file = `${zoom}/${((x % world) + world) % world}/${y}.png`;
+          const file = `${tileZoom}/${((x % world) + world) % world}/${y}.png`;
           tile = new Image(256, 256);
           tile.alt = '';
           tile.draggable = false;
@@ -98,11 +117,14 @@ export function createMap(root, { tileKey, onPoint }) {
           cache.set(id, tile);
           tiles.append(tile);
         }
-        tile.style.translate = `${Math.round(x * 256 - origin.x)}px ${Math.round(y * 256 - origin.y)}px`;
+        tile.style.width = tile.style.height = `${Math.ceil(scaledTileSize)}px`;
+        tile.style.translate = `${Math.round(x * scaledTileSize - origin.x)}px ${Math.round(y * scaledTileSize - origin.y)}px`;
       }
     }
     for (const [id, tile] of cache) if (!active.has(id)) { tile.remove(); cache.delete(id); }
-    if (tiles.querySelector('.loaded')) source.innerHTML = attribution;
+    if (tiles.querySelector('.loaded')) {
+      if (!source.firstElementChild) source.innerHTML = attribution;
+    }
     else if (sawTile) source.textContent = 'Skema peta · memuat peta jalan';
     const screen = point => {
       const p = project(point, zoom);
@@ -111,10 +133,12 @@ export function createMap(root, { tileKey, onPoint }) {
     const ctx = overlay.getContext('2d');
     ctx.clearRect(0, 0, w, h);
     ctx.beginPath();
-    for (const line of route) line.forEach(([lon, lat], i) => {
-      const [x, y] = screen({ lon, lat });
-      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-    });
+    if (!drag?.preview) {
+      for (const line of route) line.forEach(([lon, lat], i) => {
+        const [x, y] = screen({ lon, lat });
+        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      });
+    }
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = 8;
@@ -125,47 +149,102 @@ export function createMap(root, { tileKey, onPoint }) {
     ctx.setLineDash(mode === 'demo' ? [8, 7] : []);
     ctx.stroke();
     ctx.setLineDash([]);
-    pins.replaceChildren();
-    for (const [kind, point] of Object.entries(points)) {
+    for (const [kind, pin] of Object.entries(markers)) {
+      const point = drag?.kind === kind && drag.preview ? drag.preview : points[kind];
+      pin.hidden = !point;
       if (!point) continue;
       const [x, y] = screen(point);
-      const pin = document.createElement('span');
-      pin.className = `pin ${kind}`;
       pin.style.left = `${x}px`;
       pin.style.top = `${y}px`;
-      pin.textContent = kind === 'from' ? 'A' : 'B';
-      pins.append(pin);
     }
+  }
+  function pointAt(x, y) {
+    const point = unproject(x, y, zoom);
+    return { ...point, lat: clamp(point.lat, -85, 85) };
+  }
+  function mapPosition(x, y) {
+    const rect = root.getBoundingClientRect();
+    return { x: x - rect.left - root.clientLeft, y: y - rect.top - root.clientTop };
   }
   function pan(x, y) {
     const p = project(focus, zoom);
-    focus = unproject(p.x + x, clamp(p.y + y, 0, 256 * 2 ** zoom), zoom);
+    focus = pointAt(p.x + x, p.y + y);
+    viewRevision++;
     paint();
   }
+  function pinchPosition() {
+    const [a, b] = pointers.values();
+    return {
+      ...mapPosition((a.x + b.x) / 2, (a.y + b.y) / 2),
+      distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y))
+    };
+  }
   root.addEventListener('pointerdown', event => {
-    if (!onPoint || event.target.closest('button, a') || event.button !== 0) return;
-    drag = { x: event.clientX, y: event.clientY, used: false };
+    if (!origin || pointers.size === 2 || event.target.closest('button, a') || event.button !== 0) return;
+    if (pointers.size && (event.pointerType !== 'touch' || [...pointers.values()][0].type !== 'touch')) return;
+    const position = { x: event.clientX, y: event.clientY, type: event.pointerType };
+    pointers.set(event.pointerId, position);
     root.setPointerCapture(event.pointerId);
+    if (pointers.size === 2) {
+      const { x, y, distance } = pinchPosition();
+      pinch = { distance, zoom, anchor: pointAt(origin.x + x, origin.y + y) };
+      drag = undefined;
+      paint();
+    } else {
+      const kind = event.target.closest('[data-pin]')?.dataset.pin;
+      drag = { ...position, kind, initialPoint: points[kind], used: false };
+    }
   });
   root.addEventListener('pointermove', event => {
-    if (!drag) return;
-    const dx = drag.x - event.clientX;
-    const dy = drag.y - event.clientY;
-    if (!drag.used && Math.hypot(dx, dy) < 5) return;
-    drag = { x: event.clientX, y: event.clientY, used: true };
-    pan(dx, dy);
-  });
-  root.addEventListener('pointerup', event => {
-    if (drag && !drag.used) {
-      const rect = root.getBoundingClientRect();
-      onPoint(unproject(origin.x + event.clientX - rect.left, origin.y + event.clientY - rect.top, zoom));
+    const pointer = pointers.get(event.pointerId);
+    if (!pointer) return;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+    if (pinch) {
+      const { x, y, distance } = pinchPosition();
+      zoom = clamp(pinch.zoom + Math.log2(distance / pinch.distance), 4, 19);
+      const anchor = project(pinch.anchor, zoom);
+      focus = pointAt(anchor.x - x + root.clientWidth / 2, anchor.y - y + root.clientHeight / 2);
+      viewRevision++;
+      paint();
+      return;
     }
-    drag = undefined;
+    if (!drag) return;
+    const dx = pointer.x - drag.x;
+    const dy = pointer.y - drag.y;
+    if (!drag.used && Math.hypot(dx, dy) < 5) return;
+    drag.used = true;
+    if (drag.kind) {
+      const start = project(drag.initialPoint, zoom);
+      drag.preview = pointAt(start.x + dx, start.y + dy);
+      paint();
+    } else {
+      drag.x = pointer.x;
+      drag.y = pointer.y;
+      pan(-dx, -dy);
+    }
   });
-  root.addEventListener('pointercancel', () => { drag = undefined; });
+  function finishPointer(event, cancelled = false) {
+    if (!pointers.delete(event.pointerId)) return;
+    pinch = undefined;
+    if (!drag) return;
+    const gesture = drag;
+    drag = undefined;
+    if (gesture.preview) {
+      if (!cancelled && points[gesture.kind] === gesture.initialPoint) {
+        onMovePoint(gesture.kind, gesture.preview);
+      } else paint();
+    } else if (!cancelled && !gesture.used && !gesture.kind && onPoint) {
+      const { x, y } = mapPosition(event.clientX, event.clientY);
+      onPoint(pointAt(origin.x + x, origin.y + y));
+    }
+  }
+  root.addEventListener('pointerup', finishPointer);
+  root.addEventListener('pointercancel', event => finishPointer(event, true));
+  root.addEventListener('lostpointercapture', event => finishPointer(event, true));
   root.addEventListener('click', event => {
     const btn = event.target.closest('[data-zoom]');
-    if (btn) { zoom = clamp(zoom + Number(btn.dataset.zoom), 4, 19); paint(); }
+    if (btn) { zoom = clamp(zoom + Number(btn.dataset.zoom), 4, 19); viewRevision++; paint(); }
   });
   root.addEventListener('keydown', event => {
     if (event.target !== root) return;
@@ -176,11 +255,18 @@ export function createMap(root, { tileKey, onPoint }) {
   const observer = new ResizeObserver(paint);
   observer.observe(root);
   return {
+    get viewRevision() { return viewRevision; },
+    contains(point) {
+      if (!origin) return false;
+      const p = project(point, zoom);
+      return p.x >= origin.x + 30 && p.x <= origin.x + root.clientWidth - 30 &&
+        p.y >= origin.y + 30 && p.y <= origin.y + root.clientHeight - 30;
+    },
     update(nextPoints, quote, fit = false) {
       points = nextPoints;
       route = quote?.geometry || [];
       mode = quote?.mode;
-      if (fit) {
+      if (fit && !pointers.size) {
         const list = [...Object.values(points).filter(Boolean), ...route.flat().map(([lon, lat]) => ({ lat, lon }))];
         if (list.length) {
           const projected = list.map(p => project(p, 0));

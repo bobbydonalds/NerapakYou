@@ -1,6 +1,7 @@
 import { createMap } from './map.js';
 import { portals } from './portals.js';
 import { createPushSettings } from './customer-push.js';
+import { createDriverLocation } from './ride-location.js';
 
 const portal = portals[location.pathname.replace(/\/$/, '') || '/'];
 const apiPrefix = portal.path === '/' ? '' : portal.path;
@@ -16,6 +17,10 @@ const km = n => new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).for
 const date = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icons = {
+  rider: '<circle cx="5" cy="18.5" r="3"/><circle cx="19" cy="18.5" r="3"/><circle cx="13" cy="4" r="2"/><path d="M2 16h6l2.5 2h4l2.5-5h2m-5-5.5-4 4 3.5 2 1 3m-.5-9 2 3h2.2l.8 8M3.5 13.5H8"/>',
+  back: '<path d="M19 12H5m6-6-6 6 6 6"/>',
+  spinningClock: '<circle cx="12" cy="12" r="9"/><path class="ride-clock-hand" d="M12 6v6l3 2"/>',
+  phone: '<path d="M7 3H4.5A1.5 1.5 0 0 0 3 4.6a16.6 16.6 0 0 0 16.4 16.4A1.5 1.5 0 0 0 21 19.5V17l-5-2-1.5 2a13.2 13.2 0 0 1-7.5-7.5L9 8 7 3Z"/>',
   box: '<path d="m12 3 8.5 4.8v8.4L12 21l-8.5-4.8V7.8L12 3Z"/><path d="m3.5 7.8 8.5 4.9 8.5-4.9M12 12.7V21M8 5.3l8.5 4.8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   list: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2m6 2V2M8.5 10H16m-7.5 4H16m-7.5 4H13"/>',
@@ -42,7 +47,9 @@ const icon = (name, size = 20) => `<svg width="${size}" height="${size}" viewBox
 const pages = {
   beranda: ['pemesan', 'Beranda', 'home'],
   ride: ['pemesan', 'NerapakRide', 'motorcycle'],
-  pesan: ['pemesan', 'Kirim barang', 'plus'],
+  perjalanan: ['pemesan', 'Perjalanan NerapakRide', 'motorcycle'],
+  pengiriman: ['pemesan', 'Pengiriman NerapakSend', 'box'],
+  pesan: ['pemesan', 'NerapakSend', 'plus'],
   chat: ['pemesan', 'Chat', 'chat'],
   riwayat: ['pemesan', 'Pesanan saya', 'list'],
   akun: ['pemesan', 'Akun', 'user'],
@@ -77,10 +84,17 @@ const loginPages = {
   }
 };
 const status = { waiting: 'Menunggu kurir', assigned: 'Kurir menuju penjemputan', delivering: 'Dalam pengantaran', finished: 'Selesai', issue: 'Terkendala', returning: 'Dalam pengembalian', returned: 'Dikembalikan', cancelled: 'Dibatalkan' };
+const rideStatus = { waiting: 'Menunggu pengemudi', assigned: 'Pengemudi menuju penjemputan', delivering: 'Dalam perjalanan' };
+const orderStatus = order => (order.service === 'ride' ? rideStatus[order.status] : null) ?? status[order.status];
 const finalStates = ['finished', 'returned', 'cancelled'];
+const trackingPages = ['perjalanan', 'pengiriman'];
+const trackingHash = order => `#${order.service === 'ride' ? 'perjalanan' : 'pengiriman'}/${order.id}`;
+const trackingEndpoint = (ride, id) => `/api/${ride ? 'rides' : 'deliveries'}/${id}`;
 let user;
-const emptyDraft = { from: null, to: null, pickupNote: '', destinationNote: '', senderName: null, senderPhone: null, recipientName: '', recipientPhone: '', item: '', note: '' };
-const draft = { ...emptyDraft };
+const emptyDraft = { from: null, to: null, pickupNote: '', destinationNote: '', senderName: null, senderPhone: null, recipientName: '', recipientPhone: '', passengerName: null, passengerPhone: null, item: '', note: '' };
+const drafts = { delivery: { ...emptyDraft }, ride: { ...emptyDraft } };
+const submittingBookings = new Set();
+let draft = drafts.delivery;
 let config;
 let page;
 let state;
@@ -96,12 +110,14 @@ let listFilter = 'all';
 let paintedState;
 let chatRefresh;
 let chatThreadId;
+let stopOrderTracking;
 let chatInbox = null;
 let inboxVersion = 0;
 let inboxPending = false;
 let chatAudio;
 const chatBadge = '<span class="chat-unread" data-chat-unread hidden></span>';
 const pushSettings = createPushSettings(api, paintCustomerPush);
+const driverLocation = createDriverLocation(api, paintDriverSharing);
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let customerAnimation;
 
@@ -115,9 +131,9 @@ function transitionCustomer(update, animate = true) {
   ], { duration: 220, easing: 'cubic-bezier(.2,.65,.3,1)' });
 }
 
-async function api(path, { data, authentication = true } = {}) {
+async function api(path, { data, authentication = true, signal } = {}) {
   const requestUser = user;
-  const response = await fetch(apiPrefix + path, { method: data ? 'POST' : 'GET', body: data ? JSON.stringify(data) : undefined,
+  const response = await fetch(apiPrefix + path, { signal, method: data ? 'POST' : 'GET', body: data ? JSON.stringify(data) : undefined,
     headers: data ? { 'Content-Type': 'application/json' } : {} });
   const result = await response.json();
   if (response.status === 401 && authentication && requestUser && requestUser === user) {
@@ -130,6 +146,7 @@ async function api(path, { data, authentication = true } = {}) {
 
 function clearUser(explicitLogout = false) {
   if (portal.role === 'pemesan') pushSettings.reset(explicitLogout);
+  if (portal.role === 'kurir') void driverLocation.stop(false);
   user = null;
   state = null;
   paintedState = null;
@@ -138,12 +155,13 @@ function clearUser(explicitLogout = false) {
   chatInbox = null;
   inboxVersion++;
   inboxPending = false;
-  Object.assign(draft, emptyDraft);
+  for (const savedDraft of Object.values(drafts)) Object.assign(savedDraft, emptyDraft);
 }
 
 async function signOut(button) {
   button.disabled = true;
   try {
+    if (portal.role === 'kurir') await driverLocation.stop();
     await api('/api/logout', { data: {} });
     clearUser(true);
     history.replaceState(null, '', portal.path);
@@ -165,8 +183,14 @@ function notify(message, error = false) {
 function shell() {
   const role = user.role;
   const [, title] = pages[page];
-  document.body.className = role === 'pemesan' ? 'customer' : 'operations';
+  const tracking = trackingPages.includes(page);
+  document.body.className = role === 'pemesan' ? (tracking ? 'customer ride-tracking' : 'customer') : 'operations';
   sidebar.hidden = role === 'pemesan';
+  if (tracking) {
+    topbar.hidden = true;
+    topbar.replaceChildren();
+    return;
+  }
   topbar.hidden = false;
   const initials = esc(user.name.split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase());
   const brand = `<a href="${role === 'pemesan' ? '#beranda' : portal.path}" class="brand"><span class="brand-icon">${icon('box', 24)}</span><span>Nerapak<span>You</span></span></a>`;
@@ -182,9 +206,12 @@ function shell() {
   sidebar.innerHTML = `${brand}<nav aria-label="Navigasi operasional"><div class="nav-group"><p>${roleLabels[role].toUpperCase()}</p>
     ${Object.keys(pages).filter(key => pages[key][0] === role).map(nav).join('')}</div></nav>`;
   topbar.innerHTML = `<div class="crumb"><span>${roleLabels[role]}</span>${icon('right', 15)}<strong>${title}</strong></div>
-    <div class="profile"><span class="avatar">${initials}</span><span class="profile-label">${esc(user.name)}</span><button class="icon-button" id="logout" aria-label="Keluar" title="Keluar">${icon('logout')}</button></div>
+    <div class="profile">${role === 'kurir' ? '<button type="button" class="driver-location-stop" data-stop-driver-location hidden>Hentikan GPS</button>' : ''}<span class="avatar">${initials}</span><span class="profile-label">${esc(user.name)}</span><button class="icon-button" id="logout" aria-label="Keluar" title="Keluar">${icon('logout')}</button></div>
     ${role === 'kurir' && page !== 'chat' ? `<a href="#chat" class="driver-chat-fab" data-chat-link aria-label="Chat" title="Chat">${icon('chat', 26)}${chatBadge}</a>` : ''}`;
   topbar.querySelector('#logout').onclick = event => signOut(event.currentTarget);
+  const stopLocation = topbar.querySelector('[data-stop-driver-location]');
+  if (stopLocation) stopLocation.onclick = () => void driverLocation.stop();
+  paintDriverSharing();
   paintChatBadge();
 }
 
@@ -244,8 +271,8 @@ function renderHome() {
   main.innerHTML = `<section class="customer-hero"><div><p>Halo, ${firstName}</p><h1>Kirim barang<br>lebih mudah.</h1><p class="hero-copy">Pilih tujuan, cek ongkir, dan bayar tunai saat kurir menjemput.</p><a href="#pesan" class="hero-button">Kirim sekarang ${icon('arrow', 17)}</a></div>
     <img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high"></section>
     <nav class="customer-services" aria-label="Layanan NerapakYou">
-      <a href="#ride" class="shortcut"><span class="shortcut-icon mint">${icon(pages.ride[2], 25)}</span><strong>NerapakRide</strong></a>
-      <a href="#pesan" class="shortcut"><span class="shortcut-icon violet">${icon('box', 25)}</span><strong>Kirim barang</strong></a>
+      <a href="#ride" class="shortcut"><span class="shortcut-icon mint">${icon(pages.ride[2], 25)}</span><strong>${pages.ride[1]}</strong></a>
+      <a href="#pesan" class="shortcut"><span class="shortcut-icon violet">${icon('box', 25)}</span><strong>${pages.pesan[1]}</strong></a>
     </nav>`;
 }
 
@@ -346,21 +373,32 @@ function locationField(kind, label, placeholder, marker) {
 }
 
 function renderBooking() {
-  main.innerHTML = `${heading('Kirim barang', 'Atur pengiriman barang dan lihat ongkir sebelum memesan.', config.routing ? '' : `<button type="button" id="sample" class="secondary">${icon('route', 17)} Coba rute contoh</button>`)}
+  const ride = page === 'ride';
+  const service = ride ? 'ride' : 'delivery';
+  const bookingDraft = drafts[service];
+  if (draft !== bookingDraft) quote = null;
+  draft = bookingDraft;
+  main.innerHTML = `${heading(pages[page][1], ride ? 'Pesan ojek dan cek tarif perjalanan sebelum berangkat.' : 'Atur pengiriman barang dan lihat ongkir sebelum memesan.', config.routing ? '' : `<button type="button" id="sample" class="secondary">${icon('route', 17)} Coba rute contoh</button>`)}
     <div class="booking-grid">
       <form id="booking" class="booking-form">
         <section class="card">
-          ${cardTitle('route', 'Rute pengiriman', 'Tentukan titik jemput dan titik tujuan.')}
+          ${cardTitle('route', ride ? 'Rute perjalanan' : 'Rute pengiriman', 'Tentukan titik jemput dan titik tujuan.')}
           <div class="location-list">
             ${locationField('from', 'Titik jemput', 'Cari alamat atau pilih di peta', 'A')}
             ${locationField('to', 'Titik tujuan', 'Cari alamat atau pilih di peta', 'B')}
           </div>
         </section>
         <section class="card map-card">
-          ${cardTitle('pin', 'Peta pengiriman')}
+          ${cardTitle('pin', ride ? 'Peta perjalanan' : 'Peta pengiriman', 'Cubit untuk mengubah zoom. Geser pin A atau B untuk memindahkan titik.')}
           <div class="map-frame"><div id="booking-map" class="map"></div><div class="map-instruction" id="map-instruction">${icon('locate', 16)} Klik peta untuk memilih lokasi</div></div>
         </section>
-        <section class="card">
+        ${ride ? `<section class="card">
+          ${cardTitle('user', 'Penumpang')}
+          <div class="field-grid">
+            ${input('passengerName', 'Nama penumpang', 'Nama penumpang', 'required maxlength="100"', user.name)}
+            ${input('passengerPhone', 'Nomor penumpang', '08xx xxxx xxxx', 'required type="tel" maxlength="28"', user.phone)}
+          </div>
+        </section>` : `<section class="card">
           ${cardTitle('box', 'Detail pengiriman')}
           <div class="field-grid">
             ${input('senderName', 'Pengirim', 'Nama pengirim', 'required maxlength="100"', user.name)}
@@ -370,22 +408,28 @@ function renderBooking() {
             ${input('item', 'Jenis barang', 'Contoh: dokumen, pakaian', 'required maxlength="80"')}
             ${input('note', 'Catatan (opsional)', 'Contoh: titip ke satpam', 'maxlength="300"')}
           </div>
-        </section>
+        </section>`}
       </form>
       <div class="booking-overview">
         <section class="card summary">
-          <div class="summary-head"><h2>Ringkasan ongkir</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
+          <div class="summary-head"><h2>${ride ? 'Ringkasan tarif' : 'Ringkasan ongkir'}</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
           <div id="quote"></div>
-          <div class="payment-note">${icon('cash', 17)} <span>Bayar tunai ke kurir saat barang dijemput.</span></div>
-          <button type="submit" form="booking" id="create-order" class="primary wide">Buat pesanan ${icon('arrow', 18)}</button>
+          <div class="payment-note">${icon('cash', 17)} <span>${ride ? 'Bayar tunai ke pengemudi saat tiba di tujuan.' : 'Bayar tunai ke kurir saat barang dijemput.'}</span></div>
+          <button type="submit" form="booking" id="create-order" class="primary wide tracking-book-button${ride ? ' ride-book-button' : ''}">${ride ? 'Pesan ojek' : 'Buat pesanan'} ${icon('arrow', 18)}</button>
         </section>
       </div>
     </div>`;
-  map = createMap(document.querySelector('#booking-map'), { tileKey: config.tileKey, onPoint: coords => {
-    const target = mapTarget || (!draft.from && !locationRequests.from ? 'from' : 'to');
-    mapTarget = null;
-    void resolveMapPoint(target, coords);
-  } });
+  map = createMap(document.querySelector('#booking-map'), {
+    tileKey: config.tileKey,
+    onPoint(coords) {
+      const target = mapTarget || (!draft.from && !locationRequests.from ? 'from' : 'to');
+      mapTarget = null;
+      void resolveMapPoint(target, coords);
+    },
+    onMovePoint(kind, coords) {
+      void resolveMapPoint(kind, coords, { fit: false });
+    }
+  });
   mapTarget = null;
   if (quote?.expires <= Date.now()) quote = null;
   map.update({ from: draft.from, to: draft.to }, quote, true);
@@ -404,7 +448,7 @@ function renderBooking() {
   }
   const sample = document.querySelector('#sample');
   if (sample) sample.onclick = () => {
-    selectPoint('from', config.places[0], false);
+    selectPoint('from', config.places[0], { recalculate: false });
     selectPoint('to', config.places[1]);
   };
   document.querySelectorAll('[data-point]').forEach(button => button.onclick = () => {
@@ -418,26 +462,206 @@ function renderBooking() {
   });
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!quote || !draft.from || !draft.to || locationRequests.from || locationRequests.to) return;
+    if (!quote || !draft.from || !draft.to || locationRequests.from || locationRequests.to || submittingBookings.has(bookingDraft)) return;
     const button = document.querySelector('#create-order');
+    const owner = user.id;
+    const orderQuote = quote;
     button.disabled = true;
-    const { senderName, senderPhone, recipientName, recipientPhone, pickupNote, destinationNote, item, note } = Object.fromEntries(new FormData(form));
+    submittingBookings.add(bookingDraft);
+    const { senderName, senderPhone, recipientName, recipientPhone, passengerName, passengerPhone, pickupNote, destinationNote, item, note } = Object.fromEntries(new FormData(form));
+    const details = ride ? { passenger: { name: passengerName, phone: passengerPhone } } : {
+      sender: { name: senderName, phone: senderPhone }, recipient: { name: recipientName, phone: recipientPhone }, item, note
+    };
     try {
-      const result = await api('/api/orders', { data: {
-        quoteId: quote.id, sender: { name: senderName, phone: senderPhone }, recipient: { name: recipientName, phone: recipientPhone },
-        pickupNote, destinationNote, item, note
-      } });
-      quote = null;
-      Object.assign(draft, emptyDraft);
-      if (state) state.orders.unshift(result);
-      location.hash = 'riwayat';
-      notify(`Pesanan ${result.id} berhasil dibuat.`);
+      const result = await api('/api/orders', { data: { quoteId: orderQuote.id, service, pickupNote, destinationNote, ...details } });
+      if (user?.id !== owner) return;
+      if (quote === orderQuote) quote = null;
+      if (form.isConnected || draft !== bookingDraft || (page !== 'pesan' && page !== 'ride')) Object.assign(bookingDraft, emptyDraft);
+      if (state && !state.orders.some(order => order.id === result.id)) state.orders.unshift(result);
+      const bookingVisible = form.isConnected;
+      if (bookingVisible) openOrderTracking(result, button);
+      else if (page === 'riwayat') void refresh(true).catch(() => {});
+      if (!bookingVisible) notify(`Pesanan ${result.id} berhasil dibuat.`);
     } catch (error) {
-      if (page === 'pesan' && quote?.expires <= Date.now()) void calculate();
-      else button.disabled = false;
-      notify(error.message, true);
+      if (form.isConnected && (orderQuote.expires <= Date.now() || error.status === 409)) {
+        if (quote === orderQuote) quote = null;
+        void calculate();
+      }
+      if (user?.id === owner) notify(error.message, true);
+    } finally {
+      submittingBookings.delete(bookingDraft);
+      if (draft === bookingDraft) updateBookingSubmit();
     }
   };
+}
+
+function openOrderTracking(order, button) {
+  const sequence = navSeq;
+  const show = () => {
+    if (sequence !== navSeq || !button.isConnected) return;
+    history.pushState(null, '', trackingHash(order));
+    return navigate(order);
+  };
+  if (reduceMotion.matches || document.visibilityState !== 'visible') return void show();
+  if (document.startViewTransition) {
+    const transition = document.startViewTransition(show);
+    void transition.finished.catch(() => {});
+    return;
+  }
+  const rect = button.getBoundingClientRect();
+  void show();
+  main.querySelector('.ride-search')?.animate?.([
+    { clipPath: `inset(${Math.max(0, rect.top)}px ${Math.max(0, innerWidth - rect.right)}px ${Math.max(0, innerHeight - rect.bottom)}px ${Math.max(0, rect.left)}px round 9px)` },
+    { clipPath: 'inset(0px round 0px)' }
+  ], { duration: 440, easing: 'cubic-bezier(.2,.75,.25,1)' });
+}
+
+const trackingHeader = ride => `<header class="ride-header"><a href="#riwayat" aria-label="Kembali ke Pesanan saya">${icon('back', 21)}</a>
+  <strong>${ride ? pages.ride[1] : pages.pesan[1]}</strong></header>`;
+
+function rideStops(order) {
+  return `<ol class="ride-stops"><li><span class="loc-marker from">A</span><div><small>Titik jemput</small><strong>${esc(order.from.name)}</strong></div></li>
+    <li><span class="loc-marker to">B</span><div><small>Tujuan</small><strong>${esc(order.to.name)}</strong></div></li></ol>`;
+}
+
+function paintTracking(ride, order, message = '') {
+  map?.destroy();
+  map = null;
+  const operator = ride ? 'pengemudi' : 'kurir';
+  const payment = ride ? 'Tunai di tujuan' : 'Tunai saat dijemput';
+  const details = !ride ? '<button type="button" class="ride-cancel" data-tracking-details>Detail pesanan</button>' : '';
+  if (!order || order.status === 'waiting') {
+    main.innerHTML = `<section class="ride-screen ride-search${ride ? '' : ' send-search'}">${trackingHeader(ride)}
+      <div class="ride-search-content">
+        <div class="ride-animation" aria-hidden="true"><div class="ride-art"><span class="ride-rider">${icon(ride ? 'rider' : 'box', 94)}</span></div>
+          <span class="ride-clock">${icon('spinningClock', 30)}</span></div>
+        <h1>${order ? `Mencari ${operator}` : message ? 'Pesanan tidak tersedia' : 'Memuat pesanan'}</h1>
+        <p>${order ? `Pesananmu sedang menunggu ${operator}.` : esc(message)}</p>
+        <p class="ride-connection" data-ride-connection role="status" hidden></p>
+      </div>
+      ${order ? `<footer class="ride-search-footer">${rideStops(order)}
+        <div class="ride-search-payment"><span>${payment}</span><strong>${rupiah(order.total)}</strong></div>
+        <div class="tracking-actions">${details}<button type="button" class="ride-cancel" data-cancel-tracking>Batalkan pesanan</button></div></footer>` : ''}
+    </section>`;
+  } else {
+    const { driver } = order;
+    const telephone = driver?.phone?.replace(/[^+\d]/g, '');
+    main.innerHTML = `<section class="ride-screen ride-accepted">
+      <div class="ride-map-stage"><div id="ride-route-map" class="map"></div>${trackingHeader(ride)}
+        <div class="ride-map-label">${icon('route', 16)} Rute ${ride ? 'perjalanan' : 'pengiriman'}${order.mode === 'demo' ? ' · Demo' : ''}</div>
+        <button type="button" class="ride-map-recenter" data-recenter-ride aria-label="Tampilkan lokasi ${operator} di peta" hidden>${icon('locate', 20)}</button>
+      </div>
+      <section class="ride-sheet">
+        <h1>${orderStatus(order)}</h1>
+        <p class="ride-connection" data-ride-connection role="status" hidden></p>
+        ${driver ? `<div class="ride-driver">
+          ${driver.hasPhoto ? `<img class="ride-driver-photo" src="${trackingEndpoint(ride, order.id)}/photo" alt="" width="54" height="54">` : `<span class="ride-driver-photo ride-driver-placeholder">${icon('user', 26)}</span>`}
+          <div class="ride-driver-info"><strong>${esc(driver.name)}</strong>
+            <span class="ride-driver-vehicle">${esc(driver.plateNumber || 'Plat belum diisi')} | ${esc(driver.motorcycleType || 'Jenis motor belum diisi')}</span></div>
+        </div>
+        ${['assigned', 'delivering'].includes(order.status) ? `<div class="ride-gps"><span class="ride-gps-icon">${icon('locate', 19)}</span><div><strong data-ride-distance>Menunggu lokasi ${operator}</strong>
+          <small data-ride-gps-detail>Lokasi tampil setelah ${operator} membagikan GPS.</small></div></div>` : ''}
+        <div class="ride-contact">
+          ${telephone ? `<a class="secondary" href="tel:${esc(telephone)}">${icon('phone', 17)} Telepon</a>` : ''}
+          <a class="primary" href="#chat/${order.id}">${icon('chat', 18)} Chat</a>
+        </div>` : ''}
+        ${driver && order.status !== 'returning' ? `<p class="cancellation-note">Jika perlu membatalkan, hubungi ${operator} lewat chat.</p>` : ''}
+        ${rideStops(order)}
+        <div class="ride-sheet-payment"><span>${order.paidAt ? 'Tunai lunas' : order.status === 'cancelled' ? 'Dibatalkan' : payment}</span><strong>${rupiah(order.total)}</strong></div>
+        ${order.cancelledByCourier ? `<p class="cancellation-note">Pesanan dibatalkan oleh ${operator}.${order.cancelReason ? ` ${esc(order.cancelReason)}` : ''}</p>` : ''}
+        ${details}
+      </section>
+    </section>`;
+    map = createMap(main.querySelector('#ride-route-map'), { tileKey: config.tileKey, driverMarker: icon('motorcycle', 19) });
+    map.update({ from: order.from, to: order.to }, order, true);
+  }
+  const cancel = main.querySelector('[data-cancel-tracking]');
+  if (cancel) cancel.onclick = () => confirmAction(order, 'cancel', 'Batalkan pesanan', () => { location.hash = 'riwayat'; });
+  const orderDetails = main.querySelector('[data-tracking-details]');
+  if (orderDetails) orderDetails.onclick = () => renderDetails(order);
+}
+
+function trackOrder(ride, id, initialOrder) {
+  let current = initialOrder && { ...initialOrder, driver: null };
+  const operator = ride ? 'pengemudi' : 'kurir';
+  const operatorName = ride ? 'Pengemudi' : 'Kurir';
+  let position;
+  let seenPosition = false;
+  let timer;
+  let positionExpiry;
+  let stopped = false;
+  stopOrderTracking = () => {
+    stopped = true;
+    clearTimeout(timer);
+    clearTimeout(positionExpiry);
+  };
+  paintTracking(ride, current);
+  function renderPosition(next, resetMap = false) {
+    const recenter = main.querySelector('[data-recenter-ride]');
+    const title = main.querySelector('[data-ride-distance]');
+    const detail = main.querySelector('[data-ride-gps-detail]');
+    if (!map || !title || !detail || !recenter) return;
+    if (next || position || resetMap) {
+      const points = { from: current.from, to: current.to, driver: next };
+      const fit = Boolean(next && map.viewRevision === 0 && (!position || !map.contains(next)));
+      if (resetMap || position?.lat !== next?.lat || position?.lon !== next?.lon) map.update(points, current, fit);
+      recenter.onclick = () => map.update(points, current, true);
+    }
+    position = next;
+    seenPosition ||= Boolean(next);
+    recenter.hidden = !next;
+    if (next) {
+      const near = next.distanceMeters + next.accuracy <= 300;
+      const distance = next.distanceMeters < 1000 ? `${format.format(next.distanceMeters)} m` : km(next.distanceMeters);
+      const target = current.status === 'assigned' ? 'titik jemput' : 'tujuan';
+      title.textContent = near ? `${operatorName} sudah dekat` : `${operatorName} berjarak ${distance}`;
+      detail.textContent = `${near ? distance + ' · ' : ''}Jarak garis lurus ke ${target}`;
+    } else {
+      title.textContent = seenPosition ? `Lokasi ${operator} belum diperbarui` : `Menunggu lokasi ${operator}`;
+      detail.textContent = seenPosition ? 'Menunggu posisi GPS terbaru.' : `Lokasi tampil setelah ${operator} membagikan GPS.`;
+    }
+  }
+  async function update() {
+    try {
+      const { driverLocation: nextLocation, ...order } = await api(trackingEndpoint(ride, id), { signal: AbortSignal.timeout(7000) });
+      if (stopped) return;
+      const changed = JSON.stringify(order) !== JSON.stringify(current);
+      if (changed) {
+        const statusChanged = current && current.status !== order.status;
+        current = order;
+        paintTracking(ride, current);
+        if (statusChanged && dialog.open) {
+          if (dialog.querySelector('[data-order-detail]')?.dataset.orderDetail === order.id) renderDetails(order);
+          else dialog.close();
+        }
+        if (order.status === 'waiting') {
+          position = undefined;
+          seenPosition = false;
+        }
+        if (statusChanged && !dialog.open) main.focus({ preventScroll: true });
+      }
+      renderPosition(nextLocation, changed);
+      clearTimeout(positionExpiry);
+      if (nextLocation) positionExpiry = setTimeout(() => renderPosition(null), nextLocation.expiresInMs);
+      const connection = main.querySelector('[data-ride-connection]');
+      if (connection) connection.hidden = true;
+    } catch (error) {
+      if (stopped) return;
+      if (error.status === 404) {
+        paintTracking(ride, null, 'Buka Pesanan saya untuk melihat pesanan Anda.');
+        stopOrderTracking();
+        return;
+      }
+      const connection = main.querySelector('[data-ride-connection]');
+      if (connection) {
+        connection.textContent = 'Status belum bisa diperbarui. Mencoba lagi…';
+        connection.hidden = false;
+      }
+    }
+    if (!stopped && !finalStates.includes(current?.status)) timer = setTimeout(update, 2000);
+  }
+  if (initialOrder) timer = setTimeout(update, 1100);
+  else void update();
 }
 
 function wireSearch(kind) {
@@ -489,7 +713,7 @@ function wireSearch(kind) {
 function setLocationRequest(kind, request, message = '') {
   locationRequests[kind] = request;
   document.querySelector('#pickup-gps').disabled = Boolean(locationRequests.from);
-  document.querySelector('#create-order').disabled = !quote || Boolean(locationRequests.from || locationRequests.to);
+  updateBookingSubmit();
   const status = document.querySelector('#' + kind + '-status');
   status.hidden = !message;
   status.textContent = message;
@@ -506,13 +730,14 @@ function showLocationAddress(kind, point) {
 
 const coordinatesText = ({ lat, lon }) => `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
 
-async function resolveMapPoint(kind, coords, gpsRequest) {
+async function resolveMapPoint(kind, coords, { gpsRequest, fit = true } = {}) {
   const request = gpsRequest ?? {};
   const label = kind === 'from' ? 'jemput' : 'tujuan';
   const fallback = { ...coords, name: gpsRequest ? 'Lokasi GPS' : `Pin ${label}`, address: coordinatesText(coords) };
   let address;
   let message = 'Nama jalan belum tersedia untuk titik ini.';
   if (config.routing) {
+    if (!fit) selectPoint(kind, fallback, { recalculate: false, fit });
     quote = null;
     quoteSeq++;
     setLocationRequest(kind, request, 'Mencari nama jalan…');
@@ -526,7 +751,7 @@ async function resolveMapPoint(kind, coords, gpsRequest) {
   } else {
     message = 'Alamat detail tersedia setelah Geoapify diaktifkan.';
   }
-  selectPoint(kind, address || fallback);
+  selectPoint(kind, address || fallback, { fit });
   if (!address?.hasStreet) setLocationRequest(kind, null, message);
 }
 
@@ -539,7 +764,7 @@ function locatePickup() {
   setLocationRequest('from', request, 'Mendeteksi lokasi…');
   navigator.geolocation.getCurrentPosition(({ coords }) => {
     if (locationRequests.from === request) {
-      void resolveMapPoint('from', { lat: coords.latitude, lon: coords.longitude }, request);
+      void resolveMapPoint('from', { lat: coords.latitude, lon: coords.longitude }, { gpsRequest: request });
     }
   }, error => {
     if (locationRequests.from !== request) return;
@@ -550,7 +775,7 @@ function locatePickup() {
   }, { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 });
 }
 
-function selectPoint(kind, point, recalculate = true) {
+function selectPoint(kind, point, { recalculate = true, fit = true } = {}) {
   setLocationRequest(kind, null);
   showLocationAddress(kind, point);
   draft[kind] = point;
@@ -561,52 +786,62 @@ function selectPoint(kind, point, recalculate = true) {
   const label = next === 'from' ? 'jemput' : 'tujuan';
   document.querySelector('#map-instruction').innerHTML = `${icon('locate', 16)} ${mapTarget || !draft[next] ? `Pilih titik ${label} di peta` : `Klik peta untuk mengubah titik ${label}`}`;
   quote = null;
-  map.update({ from: draft.from, to: draft.to }, null, true);
-  if (recalculate) void calculate();
+  map.update({ from: draft.from, to: draft.to }, null, fit);
+  if (recalculate) void calculate({ fit });
 }
 
 function updateQuotePanel(message = '') {
   const panel = document.querySelector('#quote');
   if (!panel) return;
-  panel.innerHTML = `<div class="quote-row"><span>Jarak pengiriman</span><strong>${quote ? km(quote.meters) : '—'}</strong></div>
-    <div class="quote-row total"><span>Total ongkir</span><strong>${quote ? rupiah(quote.total) : '—'}</strong></div>
+  const ride = page === 'ride';
+  panel.innerHTML = `<div class="quote-row"><span>${ride ? 'Jarak perjalanan' : 'Jarak pengiriman'}</span><strong>${quote ? km(quote.meters) : '—'}</strong></div>
+    <div class="quote-row total"><span>${ride ? 'Total tarif' : 'Total ongkir'}</span><strong>${quote ? rupiah(quote.total) : '—'}</strong></div>
     ${message ? `<div class="quote-hint" aria-live="polite">${esc(message)}</div>` : !config.routing ? '<div class="quote-hint">Demo · estimasi jarak garis lurus</div>' : ''}`;
-  document.querySelector('#create-order').disabled = !quote || Boolean(locationRequests.from || locationRequests.to);
+  updateBookingSubmit();
 }
 
-async function calculate() {
+function updateBookingSubmit() {
+  const button = document.querySelector('#create-order');
+  if (button) button.disabled = !quote || submittingBookings.has(draft) || Boolean(locationRequests.from || locationRequests.to);
+}
+
+async function calculate({ fit = true } = {}) {
   const request = ++quoteSeq;
   if (!draft.from || !draft.to || locationRequests.from || locationRequests.to) { updateQuotePanel(); return; }
-  updateQuotePanel('Menghitung ongkir…');
+  const viewRevision = map.viewRevision;
+  const service = page === 'ride' ? 'ride' : 'delivery';
+  updateQuotePanel(service === 'ride' ? 'Menghitung tarif…' : 'Menghitung ongkir…');
   try {
-    const result = await api('/api/quote', { data: { from: draft.from, to: draft.to } });
-    if (request !== quoteSeq || page !== 'pesan') return;
+    const result = await api('/api/quote', { data: { service, from: draft.from, to: draft.to } });
+    if (request !== quoteSeq) return;
     quote = result;
-    map.update({ from: draft.from, to: draft.to }, quote, true);
+    map.update({ from: draft.from, to: draft.to }, quote, fit && map.viewRevision === viewRevision);
     updateQuotePanel();
   } catch (error) {
-    if (request === quoteSeq && page === 'pesan') {
+    if (request === quoteSeq) {
       updateQuotePanel(error.message);
       const retry = document.createElement('button');
       retry.className = 'text-button';
       retry.textContent = 'Hitung ulang';
-      retry.onclick = calculate;
+      retry.onclick = () => void calculate({ fit });
       document.querySelector('#quote').append(retry);
     }
   }
 }
 
 function orderRows(orders) {
-  if (!orders.length) return `<div class="empty"><span>${icon('box', 27)}</span><h3>Belum ada pesanan</h3><p>Pesanan yang sesuai akan muncul di sini.</p>${page === 'riwayat' ? '<a class="secondary" href="#pesan">Kirim barang</a>' : ''}</div>`;
+  if (!orders.length) return `<div class="empty"><span>${icon('box', 27)}</span><h3>Belum ada pesanan</h3><p>Pesanan yang sesuai akan muncul di sini.</p>${page === 'riwayat' ? `<a class="secondary" href="#pesan">${pages.pesan[1]}</a>` : ''}</div>`;
   return orders.map(order => `<button type="button" class="order-row" data-order="${order.id}">
-    <span class="order-icon">${icon('box', 21)}</span><span class="order-main"><strong>${esc(order.item)}</strong><small>${order.id} · ${order.from ? `${esc(order.from.name)} → ${esc(order.to.name)}` : km(order.meters)}</small></span>
-    <span class="badge ${order.status}">${status[order.status]}</span><span class="order-price">${rupiah(order.total)}<small>${order.paidAt ? 'Tunai lunas' : 'Belum dibayar'}</small></span>${icon('right', 17)}</button>`).join('');
+    <span class="order-icon">${icon(order.service === 'ride' ? 'motorcycle' : 'box', 21)}</span><span class="order-main"><strong>${esc(order.item)}</strong><small>${order.id} · ${order.from ? `${esc(order.from.name)} → ${esc(order.to.name)}` : km(order.meters)}</small></span>
+    <span class="badge ${order.status}">${orderStatus(order)}</span><span class="order-price">${rupiah(order.total)}<small>${order.paidAt ? 'Tunai lunas' : 'Belum dibayar'}</small></span>${icon('right', 17)}</button>`).join('');
 }
 
 function wireOrderRows() {
   main.querySelectorAll('[data-order]').forEach(button => button.onclick = () => {
     const order = state.orders.find(item => item.id === button.dataset.order);
-    if (order) renderDetails(order);
+    if (!order) return;
+    if (page === 'riwayat' && !finalStates.includes(order.status)) location.hash = trackingHash(order);
+    else renderDetails(order);
   });
 }
 
@@ -615,18 +850,18 @@ function paintList(first = false) {
   const { orders, settings } = state;
   const summary = (symbol, label, value) => `<article class="card stat"><span class="card-icon">${icon(symbol)}</span><div><p>${label}</p><strong>${value}</strong></div></article>`;
   let title = 'Pesanan saya';
-  let help = 'Pantau pengantaran dan lihat riwayat pesanan Anda.';
-  let action = `<a href="#pesan" class="primary">${icon('plus', 18)} Kirim barang</a>`;
+  let help = 'Pantau perjalanan ojek dan pengiriman barang Anda.';
+  let action = `<a href="#pesan" class="primary">${icon('plus', 18)} ${pages.pesan[1]}</a>`;
   let stats = '';
   if (page === 'kurir') {
     title = 'Dasbor kurir';
-    help = 'Ambil pesanan dan perbarui status pengantaran.';
+    help = 'Ambil pesanan ojek atau pengiriman barang dan perbarui statusnya.';
     action = `<button class="secondary online" id="online" role="switch" aria-checked="${Boolean(settings.online)}"><i></i> ${settings.online ? 'Sedang online' : 'Sedang offline'}</button>`;
     stats = summary('clock', 'Antrean kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang ditangani', orders.filter(o => o.courier && !finalStates.includes(o.status)).length) + summary('check', 'Selesai', orders.filter(o => o.status === 'finished').length);
   }
   if (page === 'admin') {
     title = 'Manajemen pesanan';
-    help = 'Pantau pengiriman, penugasan kurir, dan pembayaran tunai.';
+    help = 'Pantau pesanan ojek, pengiriman barang, dan pembayaran tunai.';
     action = `<a class="secondary" href="#tarif">${icon('sliders', 18)} Pengaturan tarif</a>`;
     stats = summary('clock', 'Menunggu kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Pesanan aktif', orders.filter(o => !finalStates.includes(o.status)).length) + summary('cash', 'Tunai diterima', rupiah(orders.reduce((total, o) => total + (o.paidAt ? o.total : 0), 0)));
   }
@@ -657,39 +892,90 @@ function renderOrderStop(place, contact, kind, note, navigation) {
     </div>${navigation ? '' : `<a class="icon-button" href="https://www.openstreetmap.org/?mlat=${place.lat}&amp;mlon=${place.lon}#map=17/${place.lat}/${place.lon}" target="_blank" rel="noopener" aria-label="Buka titik ${label} di OpenStreetMap">${icon('pin', 17)}</a>`}</div>`;
 }
 
+function paintDriverSharing() {
+  const stop = topbar.querySelector('[data-stop-driver-location]');
+  if (stop) stop.hidden = !driverLocation.orderId;
+  const button = dialog.querySelector('[data-share-driver-location]');
+  if (!button) return;
+  const id = button.dataset.shareDriverLocation;
+  const active = driverLocation.orderId === id;
+  button.textContent = active ? 'Hentikan berbagi lokasi' : 'Bagikan lokasi GPS';
+  dialog.querySelector('[data-driver-location-status]').textContent =
+    driverLocation.status(id) || 'Bagikan posisi agar pemesan tahu seberapa dekat Anda.';
+}
+
 function renderDetails(order) {
   const role = pages[page][0];
+  const ride = order.service === 'ride';
+  const driverLabel = ride ? 'pengemudi' : 'kurir';
   const buttons = [];
   const { status: progress } = order;
   const add = (action, label, primary = false) => buttons.push(`<button type="button" class="${primary ? 'primary' : 'secondary'}" data-action="${action}">${label}</button>`);
   if (role === 'pemesan' && progress === 'waiting') add('cancel', 'Batalkan pesanan');
   if (role === 'kurir') {
     if (progress === 'waiting' && state.settings.online) add('accept', 'Terima pesanan', true);
-    if (progress === 'assigned') add('pickup', 'Konfirmasi penjemputan', true);
-    if (progress === 'delivering') { add('issue', 'Laporkan kendala'); add('complete', 'Selesaikan pengantaran', true); }
+    if (progress === 'assigned') add('pickup', ride ? 'Mulai perjalanan' : 'Konfirmasi penjemputan', true);
+    if (progress === 'delivering') { add('issue', 'Laporkan kendala'); add('complete', ride ? 'Selesaikan perjalanan' : 'Selesaikan pengantaran', true); }
+    if (['assigned', 'delivering', 'issue'].includes(progress)) add('courierCancel', 'Batalkan pesanan');
     if (progress === 'returning') add('returned', 'Konfirmasi pengembalian', true);
   }
   if (role === 'admin') {
-    if (progress === 'waiting') { add('adminCancel', 'Batalkan pesanan'); if (state.couriers.some(courier => courier.online)) add('assign', 'Tugaskan kurir', true); }
+    if (progress === 'waiting' || (ride && ['assigned', 'issue'].includes(progress))) add('adminCancel', 'Batalkan pesanan');
+    if (progress === 'waiting' && state.couriers.some(courier => courier.online)) add('assign', `Tugaskan ${driverLabel}`, true);
     if (progress === 'assigned') add('release', 'Kembalikan ke antrean');
-    if (progress === 'issue') { add('return', 'Kembalikan barang'); add('retry', 'Coba antar kembali', true); }
+    if (progress === 'issue') {
+      if (!ride) add('return', 'Kembalikan barang');
+      add('retry', ride ? 'Lanjutkan perjalanan' : 'Coba antar kembali', true);
+    }
   }
   dialog.innerHTML = `<div class="dialog-heading" data-order-detail="${order.id}"><div><p>${order.id}</p><h2>${esc(order.item)}</h2></div><button type="button" class="icon-button" id="close-dialog" aria-label="Tutup">${icon('close')}</button></div>
-    <div class="detail-meta"><span class="badge ${progress}">${status[progress]}</span><strong>${rupiah(order.total)} · ${km(order.meters)}</strong></div>
+    <div class="detail-meta"><span class="badge ${progress}">${orderStatus(order)}</span><strong>${rupiah(order.total)} · ${km(order.meters)}</strong></div>
     ${order.from ? `<div class="detail-route">
-      ${renderOrderStop(order.from, order.sender, 'from', order.pickupNote, role === 'kurir')}
+      ${renderOrderStop(order.from, ride ? order.passenger : order.sender, 'from', order.pickupNote, role === 'kurir')}
       ${renderOrderStop(order.to, order.recipient, 'to', order.destinationNote, role === 'kurir')}
     </div>` : '<p class="queue-privacy">Alamat dan kontak akan terlihat setelah pesanan ditugaskan kepada Anda.</p>'}
-    <div class="detail-facts"><div><span>Pembayaran</span><strong>${order.paidAt ? 'Tunai lunas' : 'Tunai saat dijemput'}</strong></div>${order.courier ? `<div><span>Kurir</span><strong>${esc(order.courier)}</strong></div>` : ''}${order.mode === 'demo' ? '<div><span>Jarak</span><strong>Estimasi garis lurus (demo)</strong></div>' : ''}${order.note ? `<div><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ''}</div>
-    ${order.pin && progress === 'delivering' ? `<div class="pin-info"><span>Berikan PIN ini kepada penerima untuk serah terima.</span><strong>${esc(order.pin)}</strong></div>` : ''}
-    ${order.chatAvailable ? `<button type="button" class="secondary order-chat" id="open-chat">${icon('chat', 18)} Chat dengan ${role === 'kurir' ? 'pemesan' : 'kurir'}</button>` : ''}
+    <div class="detail-facts"><div><span>Pembayaran</span><strong>${order.paidAt ? 'Tunai lunas' : ride ? 'Tunai saat tiba' : 'Tunai saat dijemput'}</strong></div>${order.courier ? `<div><span>${ride ? 'Pengemudi' : 'Kurir'}</span><strong>${esc(order.courier)}</strong></div>` : ''}${order.mode === 'demo' ? '<div><span>Jarak</span><strong>Estimasi garis lurus (demo)</strong></div>' : ''}${order.note ? `<div><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ''}</div>
+    ${role === 'kurir' && order.rideAssignment ? `<div class="driver-location-panel">
+      <p data-driver-location-status role="status"></p>
+      <button type="button" class="secondary" data-share-driver-location="${order.id}">Bagikan lokasi GPS</button></div>` : ''}
+    ${order.chatAvailable ? `<button type="button" class="secondary order-chat" id="open-chat">${icon('chat', 18)} Chat dengan ${role === 'kurir' ? 'pemesan' : driverLabel}</button>` : ''}
+    ${role === 'pemesan' && order.chatAvailable && ['assigned', 'delivering', 'issue'].includes(progress) ? `<p class="cancellation-note">Jika perlu membatalkan, hubungi ${driverLabel} lewat chat.</p>` : ''}
     ${order.events.length ? `<h3>Aktivitas pesanan</h3><ol class="timeline">${order.events.map(event => `<li><span>${esc(event.text)}</span><small>${date.format(new Date(event.at))}</small></li>`).join('')}</ol>` : ''}
+    ${role === 'kurir' && ride && progress === 'delivering' ? '<p class="queue-privacy">Selesaikan perjalanan setelah pembayaran tunai diterima.</p>' : ''}
     ${buttons.length ? `<div class="dialog-actions">${buttons.join('')}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('#close-dialog').onclick = () => dialog.close();
   const chat = dialog.querySelector('#open-chat');
   if (chat) chat.onclick = () => { location.hash = 'chat/' + order.id; };
-  dialog.querySelectorAll('[data-action]').forEach(button => button.onclick = () => confirmAction(order, button.dataset.action, button.textContent));
+  const shareLocation = dialog.querySelector('[data-share-driver-location]');
+  if (shareLocation) {
+    shareLocation.onclick = () => driverLocation.toggle(order);
+    paintDriverSharing();
+  }
+  const actions = dialog.querySelectorAll('[data-action]');
+  actions.forEach(button => button.onclick = () => {
+    if (button.dataset.action === 'complete') void completeOrder(order, button, actions);
+    else confirmAction(order, button.dataset.action, button.textContent);
+  });
+}
+
+async function completeOrder(order, button, actions) {
+  if (button.disabled) return;
+  actions.forEach(action => action.disabled = true);
+  const sequence = navSeq;
+  try {
+    const updated = await api('/api/orders/' + order.id, { data: { action: 'complete' } });
+    if (sequence !== navSeq) return;
+    state.orders = state.orders.map(item => item.id === updated.id ? updated : item);
+    driverLocation.reconcile(state.orders);
+    paintList();
+    if (dialog.open && button.isConnected) renderDetails(updated);
+    notify('Pesanan selesai.');
+  } catch (error) {
+    if (sequence !== navSeq) return;
+    actions.forEach(action => action.disabled = false);
+    notify(error.message, true);
+  }
 }
 
 const badgeCount = count => count > 99 ? '99+' : String(count);
@@ -924,15 +1210,20 @@ function renderChat(thread, panel) {
   chatRefresh = setInterval(load, 2500);
 }
 
-function confirmAction(order, action, label) {
+function confirmAction(order, action, label, onUpdate) {
+  const ride = order.service === 'ride';
+  const driverLabel = ride ? 'pengemudi' : 'kurir';
+  const cash = `Saya sudah menerima ${rupiah(order.total)} tunai`;
+  const checkbox = (name, text) => `<label class="check-field"><input required name="${name}" type="checkbox"> ${text}</label>`;
   const fields = {
-    pickup: `<label class="check-field"><input required name="cash" type="checkbox"> Saya sudah menerima ${rupiah(order.total)} tunai dan menjemput barang.</label>`,
-    complete: '<label class="field"><span>PIN dari penerima</span><input name="pin" required autocomplete="off" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="4 digit PIN"></label>',
+    pickup: ride ? checkbox('boarded', 'Penumpang sudah naik dan perjalanan dimulai.') : checkbox('cash', `${cash} dan menjemput barang.`),
     issue: '<label class="field"><span>Alasan kendala</span><textarea name="reason" maxlength="300" required></textarea></label>',
-    assign: action === 'assign' ? `<label class="field"><span>Kurir online</span><select required name="courierId"><option value="">Pilih kurir</option>${state.couriers.filter(courier => courier.online).map(courier => `<option value="${courier.id}">${esc(courier.name)} · ${esc(courier.email)}</option>`).join('')}</select></label>` : ''
+    courierCancel: `${!ride && ['delivering', 'issue'].includes(order.status) ? '<p>Setelah membatalkan pengiriman, kembalikan barang ke pengirim dan pilih Konfirmasi pengembalian.</p>' : ''}
+      <label class="field"><span>Alasan pembatalan (opsional)</span><textarea name="reason" maxlength="300"></textarea></label>`,
+    assign: action === 'assign' ? `<label class="field"><span>${ride ? 'Pengemudi' : 'Kurir'} online</span><select required name="courierId"><option value="">Pilih ${driverLabel}</option>${state.couriers.filter(courier => courier.online).map(courier => `<option value="${courier.id}">${esc(courier.name)} · ${esc(courier.email)}</option>`).join('')}</select></label>` : ''
   };
   dialog.innerHTML = `<form id="action-form"><div class="dialog-heading"><div><p>${order.id}</p><h2>${esc(label)}</h2></div></div>${fields[action] || '<p>Konfirmasi untuk memperbarui status pesanan.</p>'}<div class="dialog-actions"><button type="button" class="secondary" id="back-detail">Kembali</button><button class="primary" type="submit">Konfirmasi</button></div><p class="form-error" role="alert" hidden></p></form>`;
-  dialog.querySelector('#back-detail').onclick = () => renderDetails(order);
+  dialog.querySelector('#back-detail').onclick = () => onUpdate ? dialog.close() : renderDetails(order);
   const form = dialog.querySelector('form');
   form.onsubmit = async event => {
     event.preventDefault();
@@ -940,10 +1231,15 @@ function confirmAction(order, action, label) {
     submit.disabled = true;
     const data = Object.fromEntries(new FormData(form));
     if (data.cash) data.cash = true;
+    if (data.boarded) data.boarded = true;
     try {
       const updated = await api('/api/orders/' + order.id, { data: { action, ...data } });
-      await refresh(true);
-      if (dialog.open && (page !== 'kurir' || updated.courier || updated.status === 'waiting')) renderDetails(updated);
+      if (onUpdate) {
+        if (form.isConnected) onUpdate(updated);
+      } else {
+        await refresh(true);
+        if (form.isConnected && dialog.open && (page !== 'kurir' || updated.courier || updated.status === 'waiting')) renderDetails(updated);
+      }
       notify('Status pesanan diperbarui.');
     } catch (error) {
       const errorBox = form.querySelector('.form-error');
@@ -954,19 +1250,65 @@ function confirmAction(order, action, label) {
   };
 }
 
+function courierVehicleFields(courier) {
+  return `<label class="field"><span>Nomor plat</span><input name="plateNumber" value="${esc(courier?.plateNumber)}" placeholder="KB 1234 AB" autocapitalize="characters" maxlength="20" required></label>
+    <label class="field"><span>Jenis motor</span><input name="motorcycleType" value="${esc(courier?.motorcycleType)}" placeholder="Contoh: Honda Beat" maxlength="80" required></label>`;
+}
+
+function courierPhoto(courier, lazy = false) {
+  return courier?.hasPhoto ? `<img class="courier-photo" src="${apiPrefix}/api/couriers/${courier.id}/photo" alt="Foto ${esc(courier.name)}" width="48" height="48"${lazy ? ' loading="lazy"' : ''}>` : '';
+}
+
+function courierPhotoField(courier) {
+  const helpId = courier ? 'edit-courier-photo-format' : 'add-courier-photo-format';
+  return `<div class="courier-photo-field"><label class="field"><span>Foto kurir (opsional)</span>
+    <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" aria-describedby="${helpId}"></label>
+    <p id="${helpId}" class="courier-photo-format">JPG, PNG, atau WebP. Maksimal 2 MB.</p>
+    ${courier?.hasPhoto ? `<div class="courier-photo-current">${courierPhoto(courier)}<label class="check-field"><input type="checkbox" name="removePhoto"> Hapus foto saat ini</label></div>` : ''}</div>`;
+}
+
+async function courierFormData(form) {
+  const { photo, removePhoto, ...data } = Object.fromEntries(new FormData(form));
+  if (photo?.name) {
+    if (!photo.size) throw new Error('File foto kosong.');
+    if (photo.size > 2 * 1024 * 1024) throw new Error('Ukuran foto maksimal 2 MB.');
+    data.photo = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = () => reject(new Error('Foto tidak dapat dibaca.'));
+      reader.readAsDataURL(photo);
+    });
+  } else if (removePhoto) {
+    data.photo = null;
+  }
+  return data;
+}
+
+function courierRow(courier) {
+  const vehicle = [courier.plateNumber, courier.motorcycleType].filter(Boolean).join(' · ');
+  return `<div><div class="courier-info">${courierPhoto(courier, true)}<div><strong>${esc(courier.name)}</strong><small>${esc(courier.email)}</small>
+    <small>${esc(courier.phone || 'Nomor ponsel belum diisi')}</small><small>${esc(vehicle || 'Data motor belum diisi')}</small></div></div>
+    <span class="courier-actions"><span class="badge ${courier.online ? 'finished' : ''}">${courier.online ? 'Online' : 'Offline'}</span>
+    <button class="secondary" type="button" data-edit-courier="${courier.id}" aria-label="Edit kurir ${esc(courier.name)}">Edit</button></span></div>`;
+}
+
 function renderCouriers() {
   main.innerHTML = `${heading('Akun kurir', 'Buat akun kurir dan lihat siapa yang sedang online.')}
     <form id="courier-form" class="card tariff-card">${cardTitle('user', 'Tambah kurir')}
     <div class="field-grid"><label class="field"><span>Nama</span><input name="name" maxlength="100" required></label>
     <label class="field"><span>Email</span><input name="email" type="email" maxlength="254" required></label>
     ${mobileField}
-    <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required></label></div>
+    <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required></label>
+    ${courierVehicleFields()}</div>
+    ${courierPhotoField()}
     <p class="form-error" role="alert" hidden></p><button class="primary" type="submit">Buat akun kurir ${icon('plus', 17)}</button></form>
-    <section class="card courier-list"><h2>Daftar kurir</h2>${state.couriers.length ? state.couriers.map(courier => `<div><span><strong>${esc(courier.name)}</strong><small>${esc(courier.email)}</small><small data-courier-phone>${esc(courier.phone || 'Nomor ponsel belum diisi')}</small></span><span class="courier-actions"><span class="badge ${courier.online ? 'finished' : ''}">${courier.online ? 'Online' : 'Offline'}</span><button class="secondary" type="button" data-edit-courier="${courier.id}" aria-label="Edit nomor ponsel ${esc(courier.name)}">Edit</button></span></div>`).join('') : '<p>Belum ada akun kurir.</p>'}</section>`;
-  main.querySelectorAll('[data-edit-courier]').forEach(button => button.onclick = () => {
+    <section class="card courier-list"><h2>Daftar kurir</h2>${state.couriers.length ? state.couriers.map(courierRow).join('') : '<p>Belum ada akun kurir.</p>'}</section>`;
+  main.querySelector('.courier-list').onclick = event => {
+    const button = event.target.closest('[data-edit-courier]');
+    if (!button) return;
     const courier = state.couriers.find(item => item.id === button.dataset.editCourier);
-    editCourierPhone(courier, button.closest('div').querySelector('[data-courier-phone]'));
-  });
+    editCourier(courier, button.closest('div'));
+  };
   main.querySelector('#courier-form').onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -975,7 +1317,7 @@ function renderCouriers() {
     errorBox.hidden = true;
     button.disabled = true;
     try {
-      const courier = await api('/api/couriers', { data: Object.fromEntries(new FormData(form)) });
+      const courier = await api('/api/couriers', { data: await courierFormData(form) });
       if (page === 'mitra' && user?.role === 'admin') {
         state.couriers.push(courier);
         renderCouriers();
@@ -989,14 +1331,19 @@ function renderCouriers() {
   };
 }
 
-function editCourierPhone(courier, phoneLabel) {
-  dialog.innerHTML = `<form><div class="dialog-heading"><div><p>${esc(courier.name)} · ${esc(courier.email)}</p><h2 id="courier-phone-title">Edit nomor ponsel</h2></div></div>
-    ${mobileField}<p class="form-error" role="alert" hidden></p>
+function editCourier(courier, row) {
+  dialog.innerHTML = `<form><div class="dialog-heading"><div><p>${esc(courier.name)} · ${esc(courier.email)}</p><h2 id="courier-edit-title">Edit kurir</h2></div></div>
+    <div class="field-grid">${mobileField}${courierVehicleFields(courier)}</div>${courierPhotoField(courier)}
+    <p class="form-error" role="alert" hidden></p>
     <div class="dialog-actions"><button type="button" class="secondary" data-cancel>Batal</button><button type="submit" class="primary">Simpan</button></div></form>`;
-  dialog.setAttribute('aria-labelledby', 'courier-phone-title');
+  dialog.setAttribute('aria-labelledby', 'courier-edit-title');
   dialog.addEventListener('close', () => dialog.removeAttribute('aria-labelledby'), { once: true });
   const form = dialog.querySelector('form');
   form.elements.phone.value = courier.phone ?? '';
+  if (form.elements.removePhoto) form.elements.photo.onchange = () => {
+    if (form.elements.photo.files.length) form.elements.removePhoto.checked = false;
+    form.elements.removePhoto.disabled = Boolean(form.elements.photo.files.length);
+  };
   form.querySelector('[data-cancel]').onclick = () => dialog.close();
   dialog.showModal();
   form.elements.phone.focus();
@@ -1007,12 +1354,13 @@ function editCourierPhone(courier, phoneLabel) {
     button.disabled = true;
     errorBox.hidden = true;
     try {
-      const updated = await api('/api/couriers/' + courier.id + '/phone', { data: { phone: form.elements.phone.value } });
-      if (phoneLabel.isConnected) {
-        courier.phone = updated.phone;
-        phoneLabel.textContent = updated.phone;
+      const updated = await api('/api/couriers/' + courier.id, { data: await courierFormData(form) });
+      if (row.isConnected) {
+        Object.assign(courier, updated);
         if (form.isConnected) dialog.close();
-        notify('Nomor ponsel kurir disimpan.');
+        row.outerHTML = courierRow(courier);
+        main.querySelector(`[data-edit-courier="${courier.id}"]`)?.focus({ preventScroll: true });
+        notify('Data kurir disimpan.');
       }
     } catch (error) {
       errorBox.textContent = error.message;
@@ -1025,8 +1373,8 @@ function editCourierPhone(courier, phoneLabel) {
 function renderTariff() {
   const { settings } = state;
   const fields = [['base', 'Tarif dasar'], ['per_km', 'Tarif per kilometer'], ['minimum', 'Tarif minimum']];
-  main.innerHTML = `${heading('Pengaturan tarif', 'Tentukan cara aplikasi menghitung ongkir untuk pesanan baru.')}
-    <form id="tariff" class="card tariff-card">${cardTitle('sliders', 'Tarif pengiriman', 'Total ongkir mengikuti tarif dasar dan jarak, dengan batas tarif minimum.')}
+  main.innerHTML = `${heading('Pengaturan tarif', 'Atur tarif untuk NerapakSend dan NerapakRide.')}
+    <form id="tariff" class="card tariff-card">${cardTitle('sliders', 'Tarif berdasarkan jarak', 'Total mengikuti tarif dasar dan jarak, dengan batas tarif minimum, lalu dibulatkan ke atas ke kelipatan Rp500.')}
       <div class="field-grid">${fields.map(([key, label]) => `<label class="field"><span>${label} (Rp)</span><input required name="${key}" type="number" min="${key === 'per_km' ? 1 : 0}" max="1000000" value="${settings[key]}"></label>`).join('')}</div>
       <button class="primary" type="submit">Simpan tarif ${icon('check', 18)}</button>
     </form>`;
@@ -1052,6 +1400,7 @@ async function refresh(force = false) {
     const detailId = dialog.open ? dialog.querySelector('[data-order-detail]')?.dataset.orderDetail : null;
     const previousDetail = detailId && state?.orders.find(order => order.id === detailId);
     state = next;
+    if (portal.role === 'kurir') driverLocation.reconcile(next.orders);
     if (detailId) {
       const currentDetail = next.orders.find(order => order.id === detailId);
       if (!currentDetail) dialog.close();
@@ -1064,12 +1413,15 @@ async function refresh(force = false) {
   } finally { refreshing = false; }
 }
 
-async function navigate() {
+async function navigate(initialOrder) {
   const seq = ++navSeq;
   clearInterval(chatRefresh);
+  stopOrderTracking?.();
+  stopOrderTracking = undefined;
   locationRequests.from = locationRequests.to = null;
   quoteSeq++;
-  const [target, requestedThread] = location.hash.slice(1).split('/');
+  const [target, requestedOrder] = location.hash.slice(1).split('/');
+  const orderId = /^NY-[A-F0-9]{8}$/.test(requestedOrder ?? '') ? requestedOrder : null;
   page = null;
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
@@ -1080,14 +1432,15 @@ async function navigate() {
   }
   const customer = user.role === 'pemesan';
   if (customer) void pushSettings.prepare(user.id);
-  const allowed = Object.hasOwn(pages, target) && (target === 'chat' ? user.role !== 'admin' : pages[target][0] === user.role);
+  const allowed = Object.hasOwn(pages, target) && (target === 'chat' ? user.role !== 'admin' : pages[target][0] === user.role) &&
+    (!trackingPages.includes(target) || orderId);
   const destination = allowed ? target : landing[user.role];
 
   const show = (render, animate = true) => transitionCustomer(() => {
     if (seq !== navSeq) return;
     const newView = page !== destination;
     page = destination;
-    chatThreadId = page === 'chat' && /^NY-[A-F0-9]{8}$/.test(requestedThread ?? '') ? requestedThread : null;
+    chatThreadId = page === 'chat' ? orderId : null;
     if (newView) {
       if (page !== target) history.replaceState(null, '', portal.path + (page === landing[user.role] ? '' : '#' + page));
       document.title = `${pages[page][1]} · NerapakYou`;
@@ -1101,10 +1454,10 @@ async function navigate() {
   }, animate);
 
   if (destination === 'chat') return show(renderInbox);
+  if (trackingPages.includes(destination)) return show(() => trackOrder(destination === 'perjalanan', orderId, initialOrder?.id === orderId ? initialOrder : null), false);
   if (destination === 'akun') return show(renderAccount);
-  if (destination === 'pesan') return show(renderBooking);
+  if (destination === 'pesan' || destination === 'ride') return show(renderBooking);
   if (destination === 'beranda') return show(renderHome);
-  if (destination === 'ride') return show(() => { main.innerHTML = '<h1>NerapakRide</h1>'; });
   if (customer && state) {
     show(() => paintList(true));
     if (seq === navSeq) void refresh().catch(() => {});
@@ -1140,6 +1493,7 @@ try {
   document.addEventListener('keydown', unlockChatAudio, true);
   [config, user] = await Promise.all([api('/api/config'), api('/api/me')]);
   addEventListener('hashchange', navigate);
+  if (portal.role === 'kurir') addEventListener('pagehide', driverLocation.pagehide);
   await navigate();
   setInterval(() => { void refresh().catch(() => {}); }, 4000);
   setInterval(() => { void refreshInbox(); }, 3000);

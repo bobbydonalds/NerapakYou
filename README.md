@@ -26,22 +26,37 @@ Setiap portal hanya menerima akun yang sesuai. Portal pemesan menampilkan menu s
   npm.cmd run create-admin -- admin@contoh.id "Admin NerapakYou"
   ```
 
-- **Kurir** dibuat oleh admin melalui menu **Akun kurir**. Setelah masuk di `/driver`, kurir memilih **Sedang offline** pada dasbornya untuk mulai menerima pesanan.
+- **Kurir** dibuat oleh admin melalui menu **Akun kurir**. Isi nomor plat dan jenis motor. Foto kurir opsional dan dapat diganti atau dihapus melalui **Edit**. Setelah masuk di `/driver`, kurir memilih **Sedang offline** pada dasbornya untuk mulai menerima pesanan.
 
 Pesanan versi sebelumnya tetap tersimpan dan bisa dilihat admin. Pesanan itu belum terhubung ke akun pemesan sehingga tidak muncul di akun pemesan baru. Admin dapat menugaskan pesanan lama yang masih menunggu kepada kurir.
 
 ## Uji pengantaran
 
-1. Dari **Kirim barang**, isi titik jemput dan tujuan. Tanpa kunci Geoapify, gunakan **Coba rute contoh**, cari salah satu lokasi contoh di Jakarta, atau pilih pin dari peta. Isi data barang dan kontak, lalu buat pesanan.
+1. Dari **NerapakSend**, isi titik jemput dan tujuan. Tanpa kunci Geoapify, gunakan **Coba rute contoh**, cari salah satu lokasi contoh di Jakarta, atau pilih pin dari peta. Isi data barang dan kontak, lalu pilih **Buat pesanan**. Layar tunggu akan berubah menjadi peta dan kartu kurir saat pesanan diterima.
 2. Dari **Dasbor kurir**, terima pesanan. Pada penjemputan, konfirmasikan barang dan uang tunai telah diterima. Konfirmasi ini mencatat nominal sebagai lunas.
-3. Buka **Pesanan saya** untuk melihat PIN serah terima. Kembali ke **Dasbor kurir** dan masukkan PIN untuk menyelesaikan pengantaran.
+3. Setelah barang diserahkan, pilih **Selesaikan pengantaran** di **Dasbor kurir**. Pemesan bisa melihat statusnya di **Pesanan saya**.
 4. Dari **Manajemen pesanan**, pantau status dan jumlah tunai diterima, tugaskan kurir yang online, atau tangani laporan kendala. Gunakan **Pengaturan tarif** untuk mengubah ongkir pada estimasi berikutnya.
 
-Ongkir adalah nilai tertinggi antara tarif minimum dan tarif dasar ditambah jarak dikalikan tarif per kilometer, dibulatkan ke atas ke rupiah penuh. Konfirmasi menyimpan nominal yang ditampilkan. Estimasi berlaku 10 menit.
+Total NerapakSend dan NerapakRide adalah nilai tertinggi antara tarif minimum dan tarif dasar ditambah jarak dikalikan tarif per kilometer. Total dibulatkan ke atas ke kelipatan Rp500. Konfirmasi menyimpan nominal yang ditampilkan. Estimasi berlaku 10 menit.
+
+## Pesan ojek dengan NerapakRide
+
+1. Dari beranda pemesan, buka **NerapakRide**. Pilih titik jemput dan tujuan, periksa kontak penumpang dan tarif, lalu pilih **Pesan ojek** untuk membuka layar tunggu.
+2. Pengemudi online menerima pesanan dari **Dasbor kurir**. Layar tunggu berubah otomatis menjadi peta rute dan detail pengemudi, dengan tombol telepon dan chat. Setelah penumpang naik, pengemudi memilih **Mulai perjalanan**. Pemesan bisa membuka kembali perjalanan aktif melalui **Pesanan saya**.
+3. Saat tiba di tujuan dan pembayaran tunai diterima, pengemudi memilih **Selesaikan perjalanan**. Tindakan ini langsung menyelesaikan pesanan dan mencatat pembayaran.
+
+Setelah menerima pesanan NerapakRide atau NerapakSend, pengemudi atau kurir dapat memilih **Bagikan lokasi GPS** dari detail pesanan. Izinkan akses lokasi dan biarkan portal tetap terbuka melalui HTTPS. Pemesan melihat posisi dan perkiraan jarak garis lurus ke titik jemput atau tujuan. Penanda menghilang jika posisi terakhir sudah berusia 30 detik, dan akses berhenti saat berbagi lokasi dihentikan atau pesanan berakhir.
+
+NerapakRide memakai pengaturan tarif dan sumber rute yang sama dengan NerapakSend. Admin bisa menugaskan pengemudi dan menangani laporan kendala melalui **Manajemen pesanan**.
+
+### Pembatalan pesanan
+
+- Pemesan dapat membatalkan pesanan NerapakRide dan NerapakSend selama masih menunggu. Setelah pesanan diterima, gunakan chat untuk meminta pengemudi membatalkan.
+- Pengemudi yang menangani pesanan dapat memilih **Batalkan pesanan** dari detail pesanan dan menambahkan alasan bila diperlukan. Jika barang NerapakSend sudah dijemput, status berubah menjadi **Dalam pengembalian**. Pilih **Konfirmasi pengembalian** setelah barang dikembalikan ke pengirim untuk menutup pesanan sebagai **Dibatalkan**.
 
 ## Mengaktifkan rute jalan
 
-Salin `.env.example` ke `.env`, isi `GEOAPIFY_API_KEY` dengan kunci dari [Geoapify](https://www.geoapify.com/pricing/), lalu mulai ulang server. Aplikasi akan menghitung jarak rute motor dan mencari alamat di Indonesia lewat Geoapify. Tanpa kunci, estimasi lokal memakai jarak garis lurus untuk simulasi.
+Salin `.env.example` ke `.env`, isi `GEOAPIFY_API_KEY` dengan kunci dari [Geoapify](https://www.geoapify.com/pricing/), lalu mulai ulang server. Aplikasi meminta rute motor yang mengutamakan jarak terpendek (`type=short`) dari Geoapify untuk NerapakRide dan NerapakSend. Pencarian alamat juga menggunakan Geoapify. Tanpa kunci, estimasi lokal memakai jarak garis lurus untuk simulasi.
 
 Peta memakai tile [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) secara bawaan. Untuk memakai tile Geoapify, isi `GEOAPIFY_TILE_KEY` dengan kunci terpisah untuk browser dan batasi origin sesuai penggunaan. Jika tile gagal dimuat, peta menampilkan skema berlabel. Jangan gunakan skema untuk menentukan titik pengantaran nyata.
 
