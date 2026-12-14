@@ -1,0 +1,1152 @@
+import { createMap } from './map.js';
+import { portals } from './portals.js';
+import { createPushSettings } from './customer-push.js';
+
+const portal = portals[location.pathname.replace(/\/$/, '') || '/'];
+const apiPrefix = portal.path === '/' ? '' : portal.path;
+
+const main = document.querySelector('#main');
+const sidebar = document.querySelector('#sidebar');
+const topbar = document.querySelector('#topbar');
+const dialog = document.querySelector('#dialog');
+const toast = document.querySelector('#toast');
+const format = new Intl.NumberFormat('id-ID');
+const rupiah = n => 'Rp' + format.format(n);
+const km = n => new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(n / 1000) + ' km';
+const date = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Jakarta' });
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const icons = {
+  box: '<path d="m12 3 8.5 4.8v8.4L12 21l-8.5-4.8V7.8L12 3Z"/><path d="m3.5 7.8 8.5 4.9 8.5-4.9M12 12.7V21M8 5.3l8.5 4.8"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  list: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2m6 2V2M8.5 10H16m-7.5 4H16m-7.5 4H13"/>',
+  bike: '<circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="m9 6 3 5h4l2.5 6.5M5.5 17.5 12 11m-3-5H6m12 1h-2"/>',
+  motorcycle: '<circle cx="5.5" cy="17.5" r="3"/><circle cx="18.5" cy="17.5" r="3"/><path d="M2.5 16v-2a3 3 0 0 1 3-3H10l1.5 4H15l1-5.5-1.5-4H18m-6.5 9.5V18H8.5m7-10 3 9.5M5.5 14.5h4"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  sliders: '<path d="M4 7h5m4 0h7M4 17h8m4 0h4"/><circle cx="11" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>',
+  arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  pin: '<path d="M20 10c0 5-8 11-8 11s-8-6-8-11a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/>',
+  route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7a3 3 0 1 0 0-6H9a3 3 0 1 1 0-6h7"/>',
+  cash: '<rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/>',
+  locate: '<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  chat: '<path d="M20 11.5a6.5 6.5 0 0 1-6.5 6.5H7l-4 3v-9.5A6.5 6.5 0 0 1 9.5 5h4a6.5 6.5 0 0 1 6.5 6.5Z"/><path d="M8 11.5h7"/>',
+  home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
+  logout: '<path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m-1-8h12m-4-4 4 4-4 4"/>',
+  user: '<circle cx="12" cy="8" r="3.5"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>'
+};
+const icon = (name, size = 20) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const pages = {
+  beranda: ['pemesan', 'Beranda', 'home'],
+  ride: ['pemesan', 'NerapakRide', 'motorcycle'],
+  pesan: ['pemesan', 'Kirim barang', 'plus'],
+  chat: ['pemesan', 'Chat', 'chat'],
+  riwayat: ['pemesan', 'Pesanan saya', 'list'],
+  akun: ['pemesan', 'Akun', 'user'],
+  kurir: ['kurir', 'Dasbor kurir', 'bike'],
+  admin: ['admin', 'Manajemen pesanan', 'grid'],
+  tarif: ['admin', 'Pengaturan tarif', 'sliders'],
+  mitra: ['admin', 'Akun kurir', 'user']
+};
+const landing = { pemesan: 'beranda', kurir: 'kurir', admin: 'admin' };
+const roleLabels = { pemesan: 'Pemesan', kurir: 'Kurir', admin: 'Admin' };
+const loginPages = {
+  pemesan: {
+    title: 'Masuk ke NerapakYou',
+    help: 'Masuk untuk membuat dan melacak pengiriman.',
+    story: 'Kirim barang.<br>Pantau sampai tujuan.',
+    detail: 'Atur penjemputan dan lihat status pengiriman dalam satu tempat.',
+    symbol: 'box'
+  },
+  kurir: {
+    title: 'Masuk sebagai kurir',
+    help: 'Gunakan akun kurir yang dibuat oleh admin.',
+    story: 'Siap menjemput.<br>Siap mengantar.',
+    detail: 'Ambil pesanan dan perbarui status pengantaran dari dasbor kurir.',
+    symbol: 'bike'
+  },
+  admin: {
+    title: 'Masuk sebagai admin',
+    help: 'Gunakan akun admin untuk mengakses panel manajemen.',
+    story: 'Kelola operasional<br>pengiriman.',
+    detail: 'Pantau pesanan, penugasan kurir, dan tarif NerapakYou.',
+    symbol: 'grid'
+  }
+};
+const status = { waiting: 'Menunggu kurir', assigned: 'Kurir menuju penjemputan', delivering: 'Dalam pengantaran', finished: 'Selesai', issue: 'Terkendala', returning: 'Dalam pengembalian', returned: 'Dikembalikan', cancelled: 'Dibatalkan' };
+const finalStates = ['finished', 'returned', 'cancelled'];
+let user;
+const emptyDraft = { from: null, to: null, pickupNote: '', destinationNote: '', senderName: null, senderPhone: null, recipientName: '', recipientPhone: '', item: '', note: '' };
+const draft = { ...emptyDraft };
+let config;
+let page;
+let state;
+let map;
+let quote;
+let quoteSeq = 0;
+let mapTarget;
+const locationRequests = { from: null, to: null };
+let toastTimer;
+let navSeq = 0;
+let refreshing = false;
+let listFilter = 'all';
+let paintedState;
+let chatRefresh;
+let chatThreadId;
+let chatInbox = null;
+let inboxVersion = 0;
+let inboxPending = false;
+let chatAudio;
+const chatBadge = '<span class="chat-unread" data-chat-unread hidden></span>';
+const pushSettings = createPushSettings(api, paintCustomerPush);
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let customerAnimation;
+
+function transitionCustomer(update, animate = true) {
+  customerAnimation?.cancel();
+  update();
+  if (!animate || portal.role !== 'pemesan' || reduceMotion.matches || document.visibilityState !== 'visible') return;
+  customerAnimation = main.animate?.([
+    { opacity: 0.62, transform: 'translateY(7px)' },
+    { opacity: 1, transform: 'translateY(0)' }
+  ], { duration: 220, easing: 'cubic-bezier(.2,.65,.3,1)' });
+}
+
+async function api(path, { data, authentication = true } = {}) {
+  const requestUser = user;
+  const response = await fetch(apiPrefix + path, { method: data ? 'POST' : 'GET', body: data ? JSON.stringify(data) : undefined,
+    headers: data ? { 'Content-Type': 'application/json' } : {} });
+  const result = await response.json();
+  if (response.status === 401 && authentication && requestUser && requestUser === user) {
+    clearUser();
+    void navigate();
+  }
+  if (!response.ok) throw Object.assign(new Error(result.error || 'Permintaan gagal.'), { status: response.status });
+  return result;
+}
+
+function clearUser(explicitLogout = false) {
+  if (portal.role === 'pemesan') pushSettings.reset(explicitLogout);
+  user = null;
+  state = null;
+  paintedState = null;
+  quote = null;
+  quoteSeq++;
+  chatInbox = null;
+  inboxVersion++;
+  inboxPending = false;
+  Object.assign(draft, emptyDraft);
+}
+
+async function signOut(button) {
+  button.disabled = true;
+  try {
+    await api('/api/logout', { data: {} });
+    clearUser(true);
+    history.replaceState(null, '', portal.path);
+    await navigate();
+  } catch (error) {
+    button.disabled = false;
+    notify(error.message, true);
+  }
+}
+
+function notify(message, error = false) {
+  toast.hidden = false;
+  toast.classList.toggle('error', error);
+  toast.textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4900);
+}
+
+function shell() {
+  const role = user.role;
+  const [, title] = pages[page];
+  document.body.className = role === 'pemesan' ? 'customer' : 'operations';
+  sidebar.hidden = role === 'pemesan';
+  topbar.hidden = false;
+  const initials = esc(user.name.split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase());
+  const brand = `<a href="${role === 'pemesan' ? '#beranda' : portal.path}" class="brand"><span class="brand-icon">${icon('box', 24)}</span><span>Nerapak<span>You</span></span></a>`;
+  if (role === 'pemesan') {
+    sidebar.innerHTML = '';
+    topbar.innerHTML = `<div class="customer-top">${brand}
+      <a class="avatar customer-avatar" href="#akun" aria-label="Akun ${esc(user.name)}">${initials}</a></div>
+      <nav class="customer-nav" aria-label="Navigasi pemesan">${['beranda', 'chat', 'riwayat', 'akun'].map(key => `<a href="#${key}"${page === key ? ' aria-current="page"' : ''}${key === 'chat' ? ' data-chat-link' : ''}>${icon(pages[key][2], 22)}<span>${{ beranda: 'Beranda', chat: 'Chat', riwayat: 'Pesanan', akun: 'Akun' }[key]}</span>${key === 'chat' ? chatBadge : ''}</a>`).join('')}</nav>`;
+    paintChatBadge();
+    return;
+  }
+  const nav = (key) => `<a href="${key === landing[role] ? portal.path : '#' + key}" class="nav-item ${page === key ? 'active' : ''}" ${page === key ? 'aria-current="page"' : ''}>${icon(pages[key][2], 18)}<span>${pages[key][1]}</span>${page === key ? '<i></i>' : ''}</a>`;
+  sidebar.innerHTML = `${brand}<nav aria-label="Navigasi operasional"><div class="nav-group"><p>${roleLabels[role].toUpperCase()}</p>
+    ${Object.keys(pages).filter(key => pages[key][0] === role).map(nav).join('')}</div></nav>`;
+  topbar.innerHTML = `<div class="crumb"><span>${roleLabels[role]}</span>${icon('right', 15)}<strong>${title}</strong></div>
+    <div class="profile"><span class="avatar">${initials}</span><span class="profile-label">${esc(user.name)}</span><button class="icon-button" id="logout" aria-label="Keluar" title="Keluar">${icon('logout')}</button></div>
+    ${role === 'kurir' && page !== 'chat' ? `<a href="#chat" class="driver-chat-fab" data-chat-link aria-label="Chat" title="Chat">${icon('chat', 26)}${chatBadge}</a>` : ''}`;
+  topbar.querySelector('#logout').onclick = event => signOut(event.currentTarget);
+  paintChatBadge();
+}
+
+const heading = (title, description, action = '') => `<section class="page-heading"><div><h1>${title}</h1><p>${description}</p></div>${action}</section>`;
+const cardTitle = (symbol, title, help = '') => `<header class="card-title"><span class="card-icon">${icon(symbol, 19)}</span><div><h2>${title}</h2>${help ? `<p>${help}</p>` : ''}</div></header>`;
+const mobileField = '<label class="field"><span>Nomor ponsel</span><input name="phone" type="tel" autocomplete="tel" placeholder="081234567890" maxlength="28" required></label>';
+
+function renderAuth(register = false) {
+  const { role } = portal;
+  const copy = loginPages[role];
+  const canRegister = role === 'pemesan';
+  document.body.className = `signed-out login-${role}`;
+  sidebar.hidden = true;
+  sidebar.innerHTML = '';
+  topbar.hidden = true;
+  topbar.innerHTML = '';
+  const title = register ? 'Buat akun pemesan' : copy.title;
+  document.title = `${title} · NerapakYou`;
+  main.innerHTML = `<div class="auth-layout"><section class="auth-story"><div class="brand"><span class="brand-icon">${icon(copy.symbol, 24)}</span><span>Nerapak<span>You</span></span></div>
+    <div><h2>${copy.story}</h2><p>${copy.detail}</p></div>${role === 'admin' ? `<span class="admin-login-mark">${icon('grid', 96)}</span>` : '<img src="/delivery-hero.png" alt="" width="390" height="390">'}</section>
+    <section class="auth-panel"><h1>${title}</h1><p>${register ? 'Lengkapi data untuk mulai mengirim barang.' : copy.help}</p>
+    <form id="account-access">${register ? '<label class="field"><span>Nama</span><input name="name" autocomplete="name" maxlength="100" required></label>' : ''}
+    <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+    ${register ? mobileField : ''}
+    <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? 'minlength="10"' : ''} maxlength="128" required></label>
+    <p class="form-error" role="alert" hidden></p><button class="primary wide" type="submit">${register ? 'Buat akun' : 'Masuk'} ${icon('arrow', 17)}</button></form>
+    ${canRegister ? register
+      ? '<button class="text-button auth-switch" type="button">Sudah punya akun? Masuk</button>'
+      : `<button class="primary wide auth-switch auth-register" type="button">Daftar sebagai pemesan ${icon('arrow', 17)}</button>` : ''}</section></div>`;
+  const form = main.querySelector('form');
+  if (canRegister) main.querySelector('.auth-switch').onclick = () => {
+    transitionCustomer(() => {
+      if (!form.isConnected) return;
+      renderAuth(!register);
+      main.focus({ preventScroll: true });
+    });
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    const errorBox = form.querySelector('.form-error');
+    errorBox.hidden = true;
+    button.disabled = true;
+    try {
+      user = await api(register ? '/api/register' : '/api/login', { data: Object.fromEntries(new FormData(form)), authentication: false });
+      await navigate();
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      button.disabled = false;
+    }
+  };
+}
+
+function renderHome() {
+  const firstName = esc(user.name.split(/\s+/)[0]);
+  main.innerHTML = `<section class="customer-hero"><div><p>Halo, ${firstName}</p><h1>Kirim barang<br>lebih mudah.</h1><p class="hero-copy">Pilih tujuan, cek ongkir, dan bayar tunai saat kurir menjemput.</p><a href="#pesan" class="hero-button">Kirim sekarang ${icon('arrow', 17)}</a></div>
+    <img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high"></section>
+    <nav class="customer-services" aria-label="Layanan NerapakYou">
+      <a href="#ride" class="shortcut"><span class="shortcut-icon mint">${icon(pages.ride[2], 25)}</span><strong>NerapakRide</strong></a>
+      <a href="#pesan" class="shortcut"><span class="shortcut-icon violet">${icon('box', 25)}</span><strong>Kirim barang</strong></a>
+    </nav>`;
+}
+
+function paintCustomerPush() {
+  const panel = main.querySelector('#customer-push-settings');
+  if (!panel) return;
+  const states = {
+    loading: ['Menyiapkan notifikasi…', null],
+    working: ['Menyimpan pengaturan…', null],
+    ready: ['Terima pemberitahuan pesan kurir saat tab ditutup.', 'Aktifkan notifikasi chat'],
+    enabled: ['Notifikasi aktif di perangkat ini. Bunyi mengikuti pengaturan perangkat.', 'Matikan notifikasi chat'],
+    blocked: ['Izin notifikasi diblokir. Buka pengaturan situs di browser, izinkan notifikasi, lalu muat ulang NerapakYou.', null],
+    unavailable: ['Web Push membutuhkan browser yang mendukung notifikasi. Di iPhone atau iPad, buka NerapakYou dari Layar Utama.', null],
+    error: ['Pengaturan notifikasi belum bisa dimuat.', 'Coba lagi']
+  };
+  const current = pushSettings.state;
+  const [message, label] = states[current];
+  panel.innerHTML = `${cardTitle('chat', 'Notifikasi chat')}<p class="push-status" role="status">${message}</p>
+    ${pushSettings.error ? `<p class="form-error" role="alert">${esc(pushSettings.error)}</p>` : ''}
+    ${label ? `<button type="button" class="${current === 'ready' ? 'primary' : 'secondary'} push-action">${label}</button>` : ''}`;
+  const button = panel.querySelector('button');
+  if (button) button.onclick = () => {
+    if (current === 'ready') void pushSettings.enable();
+    if (current === 'enabled') void pushSettings.disable();
+    if (current === 'error') void pushSettings.prepare(user.id, true);
+  };
+}
+
+function renderAccount(editing = false, focusEdit = false) {
+  const profile = user;
+  main.innerHTML = `${heading('Akun saya', 'Informasi akun pemesan Anda.')}
+    <section class="card account-card">${editing ? `${cardTitle('user', 'Edit profil')}
+      <form class="profile-form">
+        <label class="field"><span>Nama</span><input name="name" autocomplete="name" maxlength="100" required></label>
+        <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        ${mobileField}
+        <p class="form-error" role="alert" hidden></p>
+        <div class="account-actions"><button type="submit" class="primary">Simpan perubahan</button><button type="button" class="secondary" id="cancel-profile">Batal</button></div>
+      </form>` : `${cardTitle('user', esc(profile.name), esc(profile.email))}
+      <div class="account-phone"><span>Nomor ponsel</span><strong>${esc(profile.phone || 'Belum diisi')}</strong></div>
+      <div class="account-actions"><button type="button" id="edit-profile" class="primary">Edit profil</button><button type="button" id="logout" class="secondary">${icon('logout', 18)} Keluar</button></div>`}</section>
+      <section class="card account-card customer-push-card" id="customer-push-settings"></section>`;
+  paintCustomerPush();
+  if (!editing) {
+    const edit = main.querySelector('#edit-profile');
+    edit.onclick = () => { transitionCustomer(() => renderAccount(true)); };
+    if (focusEdit) edit.focus();
+    main.querySelector('#logout').onclick = event => signOut(event.currentTarget);
+    return;
+  }
+  const form = main.querySelector('form');
+  const cancel = form.querySelector('#cancel-profile');
+  form.elements.name.value = profile.name;
+  form.elements.email.value = profile.email;
+  form.elements.phone.value = profile.phone ?? '';
+  form.elements.name.focus();
+  cancel.onclick = () => { transitionCustomer(() => renderAccount(false, true)); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type="submit"]');
+    const errorBox = form.querySelector('.form-error');
+    button.disabled = cancel.disabled = true;
+    errorBox.hidden = true;
+    try {
+      const updated = await api('/api/profile', { data: Object.fromEntries(new FormData(form)) });
+      if (user !== profile) return;
+      user = updated;
+      shell();
+      if (page === 'akun' && form.isConnected) {
+        transitionCustomer(() => renderAccount(false, true));
+      }
+      if (page === 'pesan') {
+        const booking = main.querySelector('#booking');
+        if (draft.senderName === null) booking.elements.senderName.value = user.name;
+        if (draft.senderPhone === null) booking.elements.senderPhone.value = user.phone;
+      }
+      notify('Profil disimpan.');
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      button.disabled = cancel.disabled = false;
+    }
+  };
+}
+
+function input(name, label, placeholder, extra = '', defaultValue = '') {
+  return `<label class="field"><span>${label}</span><input name="${name}" value="${esc(draft[name] ?? defaultValue)}" placeholder="${placeholder}" ${extra}></label>`;
+}
+
+function locationField(kind, label, placeholder, marker) {
+  const point = draft[kind];
+  return `<div class="location-field"><label for="${kind}">${label}</label><div class="location-control"><div class="loc-input"><span class="loc-marker ${kind}">${marker}</span><input id="${kind}" placeholder="${placeholder}" value="${esc(point?.name)}" autocomplete="off" aria-controls="${kind}-results" aria-describedby="${kind}-address ${kind}-status" maxlength="200"><button type="button" class="icon-button map-select" aria-label="Pilih ${label.toLowerCase()} dari peta" data-point="${kind}">${icon('pin', 17)}</button>
+    ${kind === 'from' ? `<button type="button" id="pickup-gps" class="gps-button" aria-label="Gunakan lokasi GPS">${icon('locate', 17)} GPS</button>` : ''}</div><div class="suggestions" id="${kind}-results" hidden></div></div>
+    <p class="loc-address" id="${kind}-address" hidden></p><p class="loc-status" role="status" id="${kind}-status" hidden></p>
+    <div class="loc-note">${kind === 'from'
+      ? input('pickupNote', 'Catatan alamat jemput (opsional)', 'Contoh: No. 12, pagar biru', 'maxlength="250"')
+      : input('destinationNote', 'Catatan alamat tujuan (opsional)', 'Contoh: Rumah di samping apotek', 'maxlength="250"')}</div></div>`;
+}
+
+function renderBooking() {
+  main.innerHTML = `${heading('Kirim barang', 'Atur pengiriman barang dan lihat ongkir sebelum memesan.', config.routing ? '' : `<button type="button" id="sample" class="secondary">${icon('route', 17)} Coba rute contoh</button>`)}
+    <div class="booking-grid">
+      <form id="booking" class="booking-form">
+        <section class="card">
+          ${cardTitle('route', 'Rute pengiriman', 'Tentukan titik jemput dan titik tujuan.')}
+          <div class="location-list">
+            ${locationField('from', 'Titik jemput', 'Cari alamat atau pilih di peta', 'A')}
+            ${locationField('to', 'Titik tujuan', 'Cari alamat atau pilih di peta', 'B')}
+          </div>
+        </section>
+        <section class="card map-card">
+          ${cardTitle('pin', 'Peta pengiriman')}
+          <div class="map-frame"><div id="booking-map" class="map"></div><div class="map-instruction" id="map-instruction">${icon('locate', 16)} Klik peta untuk memilih lokasi</div></div>
+        </section>
+        <section class="card">
+          ${cardTitle('box', 'Detail pengiriman')}
+          <div class="field-grid">
+            ${input('senderName', 'Pengirim', 'Nama pengirim', 'required maxlength="100"', user.name)}
+            ${input('senderPhone', 'Nomor pengirim', '08xx xxxx xxxx', 'required type="tel" maxlength="28"', user.phone)}
+            ${input('recipientName', 'Penerima', 'Nama penerima', 'required maxlength="100"')}
+            ${input('recipientPhone', 'Nomor penerima', '08xx xxxx xxxx', 'required type="tel" maxlength="28"')}
+            ${input('item', 'Jenis barang', 'Contoh: dokumen, pakaian', 'required maxlength="80"')}
+            ${input('note', 'Catatan (opsional)', 'Contoh: titip ke satpam', 'maxlength="300"')}
+          </div>
+        </section>
+      </form>
+      <div class="booking-overview">
+        <section class="card summary">
+          <div class="summary-head"><h2>Ringkasan ongkir</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
+          <div id="quote"></div>
+          <div class="payment-note">${icon('cash', 17)} <span>Bayar tunai ke kurir saat barang dijemput.</span></div>
+          <button type="submit" form="booking" id="create-order" class="primary wide">Buat pesanan ${icon('arrow', 18)}</button>
+        </section>
+      </div>
+    </div>`;
+  map = createMap(document.querySelector('#booking-map'), { tileKey: config.tileKey, onPoint: coords => {
+    const target = mapTarget || (!draft.from && !locationRequests.from ? 'from' : 'to');
+    mapTarget = null;
+    void resolveMapPoint(target, coords);
+  } });
+  mapTarget = null;
+  if (quote?.expires <= Date.now()) quote = null;
+  map.update({ from: draft.from, to: draft.to }, quote, true);
+  updateQuotePanel();
+  if (!quote && draft.from && draft.to) void calculate();
+  for (const kind of ['from', 'to']) {
+    wireSearch(kind);
+    showLocationAddress(kind, draft[kind]);
+  }
+  const gpsButton = document.querySelector('#pickup-gps');
+  gpsButton.onclick = locatePickup;
+  if (!draft.from && navigator.geolocation && navigator.permissions) {
+    void navigator.permissions.query({ name: 'geolocation' }).then(permission => {
+      if (permission.state === 'granted' && gpsButton.isConnected && !locationRequests.from && !document.querySelector('#from').value) locatePickup();
+    }).catch(() => { /* The GPS button can still request permission directly. */ });
+  }
+  const sample = document.querySelector('#sample');
+  if (sample) sample.onclick = () => {
+    selectPoint('from', config.places[0], false);
+    selectPoint('to', config.places[1]);
+  };
+  document.querySelectorAll('[data-point]').forEach(button => button.onclick = () => {
+    mapTarget = button.dataset.point;
+    document.querySelector('#map-instruction').innerHTML = `${icon('locate', 16)} Pilih titik ${mapTarget === 'from' ? 'jemput' : 'tujuan'} di peta`;
+    document.querySelector('#booking-map').focus();
+  });
+  const form = document.querySelector('#booking');
+  form.addEventListener('input', event => {
+    if (event.target.name && Object.hasOwn(draft, event.target.name)) draft[event.target.name] = event.target.value;
+  });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!quote || !draft.from || !draft.to || locationRequests.from || locationRequests.to) return;
+    const button = document.querySelector('#create-order');
+    button.disabled = true;
+    const { senderName, senderPhone, recipientName, recipientPhone, pickupNote, destinationNote, item, note } = Object.fromEntries(new FormData(form));
+    try {
+      const result = await api('/api/orders', { data: {
+        quoteId: quote.id, sender: { name: senderName, phone: senderPhone }, recipient: { name: recipientName, phone: recipientPhone },
+        pickupNote, destinationNote, item, note
+      } });
+      quote = null;
+      Object.assign(draft, emptyDraft);
+      if (state) state.orders.unshift(result);
+      location.hash = 'riwayat';
+      notify(`Pesanan ${result.id} berhasil dibuat.`);
+    } catch (error) {
+      if (page === 'pesan' && quote?.expires <= Date.now()) void calculate();
+      else button.disabled = false;
+      notify(error.message, true);
+    }
+  };
+}
+
+function wireSearch(kind) {
+  const field = document.querySelector('#' + kind);
+  const results = document.querySelector('#' + kind + '-results');
+  let timer;
+  let seq = 0;
+  function show(list, message) {
+    results.hidden = false;
+    results.innerHTML = list.length ? list.map((place, i) => `<button type="button" data-index="${i}">${icon('pin', 16)}<span><strong>${esc(place.name)}</strong><small>${esc(place.address)}</small></span></button>`).join('') : `<p>${esc(message)}</p>`;
+    results.querySelectorAll('button').forEach(button => {
+      button.onmousedown = event => event.preventDefault();
+      button.onclick = () => { selectPoint(kind, list[button.dataset.index]); results.hidden = true; };
+    });
+  }
+  field.addEventListener('focus', () => {
+    if (!field.value && !config.routing) show(config.places, '');
+  });
+  field.addEventListener('input', () => {
+    setLocationRequest(kind, null);
+    showLocationAddress(kind, null);
+    draft[kind] = null;
+    quote = null;
+    quoteSeq++;
+    map.update({ from: draft.from, to: draft.to }, null);
+    updateQuotePanel();
+    clearTimeout(timer);
+    const request = ++seq;
+    const q = field.value.trim();
+    if (q.length < 3 || q.length > 160) { results.hidden = true; return; }
+    timer = setTimeout(async () => {
+      try {
+        const list = await api('/api/search?q=' + encodeURIComponent(q));
+        if (request === seq && field.value.trim() === q && (document.activeElement === field || results.contains(document.activeElement))) show(list, 'Alamat tidak ditemukan. Pilih titik pada peta.');
+      } catch (error) {
+        if (request === seq && field.value.trim() === q && document.activeElement === field) show([], error.message);
+      }
+    }, 320);
+  });
+  field.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' && !results.hidden) { event.preventDefault(); results.querySelector('button')?.focus(); }
+    if (event.key === 'Escape') { results.hidden = true; }
+  });
+  field.parentElement.parentElement.addEventListener('focusout', event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) results.hidden = true;
+  });
+}
+
+function setLocationRequest(kind, request, message = '') {
+  locationRequests[kind] = request;
+  document.querySelector('#pickup-gps').disabled = Boolean(locationRequests.from);
+  document.querySelector('#create-order').disabled = !quote || Boolean(locationRequests.from || locationRequests.to);
+  const status = document.querySelector('#' + kind + '-status');
+  status.hidden = !message;
+  status.textContent = message;
+}
+
+function showLocationAddress(kind, point) {
+  const line = document.querySelector('#' + kind + '-address');
+  line.hidden = !point?.address;
+  line.textContent = point?.address ?? '';
+  if (point && Object.hasOwn(point, 'hasStreet')) {
+    line.insertAdjacentHTML('beforeend', ' · <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>');
+  }
+}
+
+const coordinatesText = ({ lat, lon }) => `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+
+async function resolveMapPoint(kind, coords, gpsRequest) {
+  const request = gpsRequest ?? {};
+  const label = kind === 'from' ? 'jemput' : 'tujuan';
+  const fallback = { ...coords, name: gpsRequest ? 'Lokasi GPS' : `Pin ${label}`, address: coordinatesText(coords) };
+  let address;
+  let message = 'Nama jalan belum tersedia untuk titik ini.';
+  if (config.routing) {
+    quote = null;
+    quoteSeq++;
+    setLocationRequest(kind, request, 'Mencari nama jalan…');
+    updateQuotePanel();
+    try {
+      address = await api('/api/reverse-geocode', { data: coords });
+    } catch {
+      message = `Alamat detail belum bisa dimuat. Titik ${label} tetap terisi.`;
+    }
+    if (locationRequests[kind] !== request) return;
+  } else {
+    message = 'Alamat detail tersedia setelah Geoapify diaktifkan.';
+  }
+  selectPoint(kind, address || fallback);
+  if (!address?.hasStreet) setLocationRequest(kind, null, message);
+}
+
+function locatePickup() {
+  if (!navigator.geolocation) {
+    setLocationRequest('from', null, 'GPS tidak tersedia di browser ini. Cari alamat atau pilih titik di peta.');
+    return;
+  }
+  const request = {};
+  setLocationRequest('from', request, 'Mendeteksi lokasi…');
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    if (locationRequests.from === request) {
+      void resolveMapPoint('from', { lat: coords.latitude, lon: coords.longitude }, request);
+    }
+  }, error => {
+    if (locationRequests.from !== request) return;
+    const message = error.code === 1 ? 'Izin lokasi belum diberikan. Izinkan akses lokasi atau pilih titik di peta.'
+      : 'Lokasi belum ditemukan. Coba GPS lagi atau pilih titik di peta.';
+    setLocationRequest('from', null, message);
+    if (!quote && draft.from && draft.to) void calculate();
+  }, { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 });
+}
+
+function selectPoint(kind, point, recalculate = true) {
+  setLocationRequest(kind, null);
+  showLocationAddress(kind, point);
+  draft[kind] = point;
+  document.querySelector('#' + kind).value = point.name;
+  document.querySelector('#' + kind + '-results').hidden = true;
+  if (mapTarget === kind) mapTarget = null;
+  const next = mapTarget || (!draft.from && !locationRequests.from ? 'from' : 'to');
+  const label = next === 'from' ? 'jemput' : 'tujuan';
+  document.querySelector('#map-instruction').innerHTML = `${icon('locate', 16)} ${mapTarget || !draft[next] ? `Pilih titik ${label} di peta` : `Klik peta untuk mengubah titik ${label}`}`;
+  quote = null;
+  map.update({ from: draft.from, to: draft.to }, null, true);
+  if (recalculate) void calculate();
+}
+
+function updateQuotePanel(message = '') {
+  const panel = document.querySelector('#quote');
+  if (!panel) return;
+  panel.innerHTML = `<div class="quote-row"><span>Jarak pengiriman</span><strong>${quote ? km(quote.meters) : '—'}</strong></div>
+    <div class="quote-row total"><span>Total ongkir</span><strong>${quote ? rupiah(quote.total) : '—'}</strong></div>
+    ${message ? `<div class="quote-hint" aria-live="polite">${esc(message)}</div>` : !config.routing ? '<div class="quote-hint">Demo · estimasi jarak garis lurus</div>' : ''}`;
+  document.querySelector('#create-order').disabled = !quote || Boolean(locationRequests.from || locationRequests.to);
+}
+
+async function calculate() {
+  const request = ++quoteSeq;
+  if (!draft.from || !draft.to || locationRequests.from || locationRequests.to) { updateQuotePanel(); return; }
+  updateQuotePanel('Menghitung ongkir…');
+  try {
+    const result = await api('/api/quote', { data: { from: draft.from, to: draft.to } });
+    if (request !== quoteSeq || page !== 'pesan') return;
+    quote = result;
+    map.update({ from: draft.from, to: draft.to }, quote, true);
+    updateQuotePanel();
+  } catch (error) {
+    if (request === quoteSeq && page === 'pesan') {
+      updateQuotePanel(error.message);
+      const retry = document.createElement('button');
+      retry.className = 'text-button';
+      retry.textContent = 'Hitung ulang';
+      retry.onclick = calculate;
+      document.querySelector('#quote').append(retry);
+    }
+  }
+}
+
+function orderRows(orders) {
+  if (!orders.length) return `<div class="empty"><span>${icon('box', 27)}</span><h3>Belum ada pesanan</h3><p>Pesanan yang sesuai akan muncul di sini.</p>${page === 'riwayat' ? '<a class="secondary" href="#pesan">Kirim barang</a>' : ''}</div>`;
+  return orders.map(order => `<button type="button" class="order-row" data-order="${order.id}">
+    <span class="order-icon">${icon('box', 21)}</span><span class="order-main"><strong>${esc(order.item)}</strong><small>${order.id} · ${order.from ? `${esc(order.from.name)} → ${esc(order.to.name)}` : km(order.meters)}</small></span>
+    <span class="badge ${order.status}">${status[order.status]}</span><span class="order-price">${rupiah(order.total)}<small>${order.paidAt ? 'Tunai lunas' : 'Belum dibayar'}</small></span>${icon('right', 17)}</button>`).join('');
+}
+
+function wireOrderRows() {
+  main.querySelectorAll('[data-order]').forEach(button => button.onclick = () => {
+    const order = state.orders.find(item => item.id === button.dataset.order);
+    if (order) renderDetails(order);
+  });
+}
+
+function paintList(first = false) {
+  paintedState = JSON.stringify(state);
+  const { orders, settings } = state;
+  const summary = (symbol, label, value) => `<article class="card stat"><span class="card-icon">${icon(symbol)}</span><div><p>${label}</p><strong>${value}</strong></div></article>`;
+  let title = 'Pesanan saya';
+  let help = 'Pantau pengantaran dan lihat riwayat pesanan Anda.';
+  let action = `<a href="#pesan" class="primary">${icon('plus', 18)} Kirim barang</a>`;
+  let stats = '';
+  if (page === 'kurir') {
+    title = 'Dasbor kurir';
+    help = 'Ambil pesanan dan perbarui status pengantaran.';
+    action = `<button class="secondary online" id="online" role="switch" aria-checked="${Boolean(settings.online)}"><i></i> ${settings.online ? 'Sedang online' : 'Sedang offline'}</button>`;
+    stats = summary('clock', 'Antrean kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang ditangani', orders.filter(o => o.courier && !finalStates.includes(o.status)).length) + summary('check', 'Selesai', orders.filter(o => o.status === 'finished').length);
+  }
+  if (page === 'admin') {
+    title = 'Manajemen pesanan';
+    help = 'Pantau pengiriman, penugasan kurir, dan pembayaran tunai.';
+    action = `<a class="secondary" href="#tarif">${icon('sliders', 18)} Pengaturan tarif</a>`;
+    stats = summary('clock', 'Menunggu kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Pesanan aktif', orders.filter(o => !finalStates.includes(o.status)).length) + summary('cash', 'Tunai diterima', rupiah(orders.reduce((total, o) => total + (o.paidAt ? o.total : 0), 0)));
+  }
+  const filtered = orders.filter(o => listFilter === 'all' || (listFilter === 'active' && !finalStates.includes(o.status)) || (listFilter === 'done' && finalStates.includes(o.status)) || (listFilter === 'waiting' && o.status === 'waiting'));
+  main.innerHTML = `${heading(title, help, action)}${stats ? `<div class="stats">${stats}</div>` : ''}
+    <section class="card orders-card"><div class="orders-head"><h2>Daftar pesanan</h2><label class="filter"><span>Status</span><select id="filter"><option value="all">Semua</option><option value="waiting">Antrean</option><option value="active">Aktif</option><option value="done">Riwayat</option></select></label></div><div>${orderRows(filtered)}</div></section>`;
+  const filter = document.querySelector('#filter');
+  filter.value = listFilter;
+  filter.onchange = () => { listFilter = filter.value; paintList(); document.querySelector('#filter').focus(); };
+  wireOrderRows();
+  const online = document.querySelector('#online');
+  if (online) online.onclick = async () => {
+    online.disabled = true;
+    try { await api('/api/online', { data: { online: !state.settings.online } }); await refresh(true); }
+    catch (error) { notify(error.message, true); online.disabled = false; }
+  };
+  if (first) main.focus({ preventScroll: true });
+}
+
+function renderOrderStop(place, contact, kind, note, navigation) {
+  const pickup = kind === 'from';
+  const label = pickup ? 'jemput' : 'tujuan';
+  const destination = encodeURIComponent(`${place.lat},${place.lon}`);
+  return `<div${navigation ? ' class="driver-stop"' : ''}><span class="loc-marker ${kind}">${pickup ? 'A' : 'B'}</span>
+    <div><strong>${esc(place.name)}</strong><small>${esc(place.address)}${contact ? ` · ${esc(contact.name)} · ${esc(contact.phone)}` : ''}</small>
+      ${note ? `<p class="detail-stop-note"><strong>Catatan alamat ${label}</strong><span>${esc(note)}</span></p>` : ''}
+      ${navigation ? `<a class="secondary stop-directions" href="https://www.google.com/maps/dir/?api=1&amp;destination=${destination}&amp;travelmode=two-wheeler&amp;dir_action=navigate" target="_blank" rel="noopener noreferrer">${icon('route', 17)} Navigasi ke titik ${label}</a>` : ''}
+    </div>${navigation ? '' : `<a class="icon-button" href="https://www.openstreetmap.org/?mlat=${place.lat}&amp;mlon=${place.lon}#map=17/${place.lat}/${place.lon}" target="_blank" rel="noopener" aria-label="Buka titik ${label} di OpenStreetMap">${icon('pin', 17)}</a>`}</div>`;
+}
+
+function renderDetails(order) {
+  const role = pages[page][0];
+  const buttons = [];
+  const { status: progress } = order;
+  const add = (action, label, primary = false) => buttons.push(`<button type="button" class="${primary ? 'primary' : 'secondary'}" data-action="${action}">${label}</button>`);
+  if (role === 'pemesan' && progress === 'waiting') add('cancel', 'Batalkan pesanan');
+  if (role === 'kurir') {
+    if (progress === 'waiting' && state.settings.online) add('accept', 'Terima pesanan', true);
+    if (progress === 'assigned') add('pickup', 'Konfirmasi penjemputan', true);
+    if (progress === 'delivering') { add('issue', 'Laporkan kendala'); add('complete', 'Selesaikan pengantaran', true); }
+    if (progress === 'returning') add('returned', 'Konfirmasi pengembalian', true);
+  }
+  if (role === 'admin') {
+    if (progress === 'waiting') { add('adminCancel', 'Batalkan pesanan'); if (state.couriers.some(courier => courier.online)) add('assign', 'Tugaskan kurir', true); }
+    if (progress === 'assigned') add('release', 'Kembalikan ke antrean');
+    if (progress === 'issue') { add('return', 'Kembalikan barang'); add('retry', 'Coba antar kembali', true); }
+  }
+  dialog.innerHTML = `<div class="dialog-heading" data-order-detail="${order.id}"><div><p>${order.id}</p><h2>${esc(order.item)}</h2></div><button type="button" class="icon-button" id="close-dialog" aria-label="Tutup">${icon('close')}</button></div>
+    <div class="detail-meta"><span class="badge ${progress}">${status[progress]}</span><strong>${rupiah(order.total)} · ${km(order.meters)}</strong></div>
+    ${order.from ? `<div class="detail-route">
+      ${renderOrderStop(order.from, order.sender, 'from', order.pickupNote, role === 'kurir')}
+      ${renderOrderStop(order.to, order.recipient, 'to', order.destinationNote, role === 'kurir')}
+    </div>` : '<p class="queue-privacy">Alamat dan kontak akan terlihat setelah pesanan ditugaskan kepada Anda.</p>'}
+    <div class="detail-facts"><div><span>Pembayaran</span><strong>${order.paidAt ? 'Tunai lunas' : 'Tunai saat dijemput'}</strong></div>${order.courier ? `<div><span>Kurir</span><strong>${esc(order.courier)}</strong></div>` : ''}${order.mode === 'demo' ? '<div><span>Jarak</span><strong>Estimasi garis lurus (demo)</strong></div>' : ''}${order.note ? `<div><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ''}</div>
+    ${order.pin && progress === 'delivering' ? `<div class="pin-info"><span>Berikan PIN ini kepada penerima untuk serah terima.</span><strong>${esc(order.pin)}</strong></div>` : ''}
+    ${order.chatAvailable ? `<button type="button" class="secondary order-chat" id="open-chat">${icon('chat', 18)} Chat dengan ${role === 'kurir' ? 'pemesan' : 'kurir'}</button>` : ''}
+    ${order.events.length ? `<h3>Aktivitas pesanan</h3><ol class="timeline">${order.events.map(event => `<li><span>${esc(event.text)}</span><small>${date.format(new Date(event.at))}</small></li>`).join('')}</ol>` : ''}
+    ${buttons.length ? `<div class="dialog-actions">${buttons.join('')}</div>` : ''}`;
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('#close-dialog').onclick = () => dialog.close();
+  const chat = dialog.querySelector('#open-chat');
+  if (chat) chat.onclick = () => { location.hash = 'chat/' + order.id; };
+  dialog.querySelectorAll('[data-action]').forEach(button => button.onclick = () => confirmAction(order, button.dataset.action, button.textContent));
+}
+
+const badgeCount = count => count > 99 ? '99+' : String(count);
+
+function paintChatBadge() {
+  const unread = chatInbox?.unread ?? 0;
+  const link = topbar.querySelector('[data-chat-link]');
+  if (!link) return;
+  const badge = link.querySelector('[data-chat-unread]');
+  badge.hidden = !unread;
+  badge.textContent = unread ? badgeCount(unread) : '';
+  badge.setAttribute('aria-hidden', 'true');
+  link.setAttribute('aria-label', unread ? `Chat, ${unread} pesan belum dibaca` : 'Chat');
+}
+
+function unlockChatAudio(event) {
+  if (!event.isTrusted || portal.role === 'admin' || !window.AudioContext) return;
+  try {
+    chatAudio ??= new AudioContext();
+    if (chatAudio.state !== 'running') void chatAudio.resume().catch(() => {});
+  } catch { /* Message badges still work when audio is unavailable. */ }
+}
+
+function playChatNotification() {
+  if (chatAudio?.state !== 'running') return;
+  const at = chatAudio.currentTime;
+  const gain = chatAudio.createGain();
+  const tone = chatAudio.createOscillator();
+  tone.frequency.setValueAtTime(659.25, at);
+  tone.frequency.setValueAtTime(880, at + 0.13);
+  gain.gain.setValueAtTime(0, at);
+  gain.gain.linearRampToValueAtTime(0.12, at + 0.02);
+  gain.gain.linearRampToValueAtTime(0, at + 0.12);
+  gain.gain.setValueAtTime(0, at + 0.13);
+  gain.gain.linearRampToValueAtTime(0.10, at + 0.15);
+  gain.gain.linearRampToValueAtTime(0, at + 0.32);
+  tone.connect(gain).connect(chatAudio.destination);
+  tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+  tone.start(at);
+  tone.stop(at + 0.32);
+}
+
+async function refreshInbox(force = false) {
+  if (!user || user.role === 'admin' || (inboxPending && !force)) return;
+  const id = user.id;
+  const version = ++inboxVersion;
+  inboxPending = true;
+  try {
+    const next = await api('/api/chats');
+    if (user?.id !== id || version !== inboxVersion) return;
+    const changed = JSON.stringify(chatInbox) !== JSON.stringify(next);
+    const hasNewIncoming = chatInbox && next.latestIncomingId > chatInbox.incomingCursor;
+    chatInbox = next;
+    paintChatBadge();
+    if (page === 'chat' && (changed || !main.querySelector('.chat-list')?.dataset.loaded)) paintInbox();
+    if (hasNewIncoming && !pushSettings.active) playChatNotification();
+  } catch {
+    const list = page === 'chat' && main.querySelector('.chat-list');
+    if (!chatInbox && list && version === inboxVersion) list.textContent = 'Percakapan belum bisa dimuat. Mencoba lagi…';
+  } finally {
+    if (version === inboxVersion) inboxPending = false;
+  }
+}
+
+function renderInbox() {
+  main.innerHTML = `<section class="inbox${chatThreadId ? ' thread-selected' : ''}">
+    <aside class="inbox-sidebar" aria-label="Daftar percakapan"><header class="inbox-heading"><h1>Chat</h1>${user.role === 'kurir' ? '<a class="text-button" href="/driver">Dasbor kurir</a>' : ''}</header><div class="chat-list">Memuat percakapan…</div></aside>
+    <section class="chat-panel" aria-label="Percakapan"></section></section>`;
+  paintInbox();
+}
+
+function paintInbox() {
+  const list = main.querySelector('.chat-list');
+  const panel = main.querySelector('.chat-panel');
+  if (!list || !panel) return;
+  const threads = chatInbox?.threads ?? [];
+  const selected = threads.find(thread => thread.orderId === chatThreadId);
+  const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null;
+  if (chatInbox) {
+    list.dataset.loaded = 'true';
+    list.innerHTML = threads.length ? threads.map(thread => {
+      const name = esc(thread.peerName);
+      const initial = esc(Array.from(thread.peerName)[0]?.toUpperCase());
+      const preview = thread.lastText ? (thread.lastSenderId === user.id ? 'Anda: ' : '') + thread.lastText : 'Belum ada pesan';
+      return `<a class="chat-thread" href="#chat/${thread.orderId}"${selected === thread ? ' aria-current="page"' : ''}>
+        <span class="avatar">${initial}</span><span class="chat-thread-copy"><strong>${name}</strong>
+          <small>${esc(thread.item)} · ${thread.orderId}</small><span>${esc(preview)}</span></span>
+        ${thread.unread ? `<span class="chat-unread thread-unread" aria-label="${thread.unread} pesan belum dibaca">${badgeCount(thread.unread)}</span>` : ''}
+      </a>`;
+    }).join('') : '<p class="inbox-empty">Percakapan akan muncul setelah pesanan diambil kurir.</p>';
+    if (focused) [...list.querySelectorAll('a')].find(link => link.getAttribute('href') === focused)?.focus();
+  }
+  if (selected) {
+    if (panel.dataset.courierId !== selected.courierId || panel.dataset.orderId !== selected.orderId) renderChat(selected, panel);
+  } else {
+    clearInterval(chatRefresh);
+    delete panel.dataset.courierId;
+    delete panel.dataset.orderId;
+    panel.innerHTML = chatThreadId ? `<a class="secondary" href="#chat">Kembali ke chat</a>
+      <p class="inbox-empty">${chatInbox ? 'Percakapan tidak tersedia.' : 'Memuat percakapan…'}</p>`
+      : '<p class="inbox-empty">Pilih percakapan untuk membuka pesan.</p>';
+  }
+}
+
+function renderChat(thread, panel) {
+  clearInterval(chatRefresh);
+  const peer = user.role === 'kurir' ? 'pemesan' : 'kurir';
+  const path = '/api/orders/' + thread.orderId + '/messages';
+  const userId = user.id;
+  panel.dataset.courierId = thread.courierId;
+  panel.dataset.orderId = thread.orderId;
+  panel.innerHTML = `<header class="chat-header"><a class="secondary chat-back" href="#chat" aria-label="Kembali ke daftar percakapan">Kembali</a>
+    <div><h2>${esc(thread.peerName)}</h2><p>${esc(thread.item)} · ${thread.orderId}</p></div></header>
+    <div class="chat-messages" role="log" aria-label="Pesan pesanan" tabindex="0"></div>
+    <p class="chat-status" role="status">Memuat percakapan…</p>
+    <form class="chat-compose"><label class="field"><span>Pesan</span>
+    <textarea name="text" placeholder="Tulis pesan" maxlength="500" rows="2" required disabled></textarea></label>
+    <button type="submit" class="primary" disabled>Kirim ${icon('arrow', 16)}</button></form>
+    <p class="form-error" role="alert" hidden></p>`;
+
+  const form = panel.querySelector('form');
+  const textarea = form.elements.text;
+  const submit = form.querySelector('button');
+  const log = panel.querySelector('.chat-messages');
+  const statusLine = panel.querySelector('.chat-status');
+  const errorLine = panel.querySelector('.form-error');
+  const active = () => form.isConnected;
+  const courierId = thread.courierId;
+  let canSend = false;
+  let syncing = false;
+  let sending = false;
+  let lastId = null;
+  let lastIncomingId = 0;
+  let readId = 0;
+  let markingRead = false;
+  let attempt;
+
+  function setComposer() {
+    textarea.disabled = submit.disabled = !canSend || sending;
+  }
+  function endChat(message) {
+    clearInterval(chatRefresh);
+    canSend = false;
+    log.replaceChildren();
+    textarea.value = '';
+    errorLine.hidden = true;
+    statusLine.textContent = message;
+    setComposer();
+  }
+  async function markVisibleMessages() {
+    if (!active() || document.visibilityState !== 'visible' || markingRead || lastIncomingId <= readId ||
+        log.scrollHeight - log.scrollTop - log.clientHeight >= 48) return;
+    markingRead = true;
+    try {
+      const result = await api(path + '/read', { data: { courierId, lastReadId: lastIncomingId } });
+      readId = result.lastReadId;
+      void refreshInbox(true);
+    } catch { /* Retry when the visible conversation refreshes. */ }
+    finally { markingRead = false; }
+  }
+  log.addEventListener('scroll', () => { void markVisibleMessages(); });
+
+  async function load() {
+    if (!active() || syncing) return;
+    syncing = true;
+    try {
+      const thread = await api(path);
+      if (!active()) return;
+      if (courierId !== thread.courierId) {
+        endChat('Kurir pesanan berubah.');
+        void refreshInbox(true);
+        return;
+      }
+      canSend = thread.canSend;
+      const newest = thread.messages.at(-1)?.id ?? 0;
+      if (newest > (lastId ?? 0)) {
+        const follow = lastId === null || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+        const added = thread.messages.filter(message => message.id > (lastId ?? 0));
+        lastIncomingId = added.findLast(message => message.senderId !== userId)?.id ?? lastIncomingId;
+        log.insertAdjacentHTML('beforeend', added.map(message => {
+          const own = message.senderId === userId;
+          return `<article class="chat-bubble${own ? ' own' : ''}"><p>${esc(message.text)}</p>
+            <small>${own ? 'Anda' : roleLabels[peer]} · ${date.format(new Date(message.createdAt))}</small></article>`;
+        }).join(''));
+        lastId = newest;
+        if (follow) log.scrollTop = log.scrollHeight;
+      }
+      statusLine.textContent = !canSend ? 'Pesanan sudah berakhir. Riwayat chat masih dapat dibaca.'
+        : newest ? '' : 'Belum ada pesan.';
+      setComposer();
+      void markVisibleMessages();
+    } catch (error) {
+      if (!active()) return;
+      if ([404, 409].includes(error.status)) endChat(error.message);
+      else statusLine.textContent = 'Chat belum bisa dimuat. Mencoba lagi…';
+    } finally { syncing = false; }
+  }
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const text = textarea.value.trim();
+    if (!canSend || sending) return;
+    if (!text) {
+      errorLine.textContent = 'Tulis pesan sebelum mengirim.';
+      errorLine.hidden = false;
+      return;
+    }
+    if (attempt?.text !== text) attempt = { text, courierId, clientId: crypto.randomUUID() };
+    sending = true;
+    errorLine.hidden = true;
+    setComposer();
+    try {
+      await api(path, { data: attempt });
+      if (!active()) return;
+      textarea.value = '';
+      attempt = null;
+      log.scrollTop = log.scrollHeight;
+    } catch (error) {
+      if (!active()) return;
+      errorLine.textContent = error.message;
+      errorLine.hidden = false;
+    } finally {
+      if (active()) {
+        sending = false;
+        setComposer();
+        if (canSend) textarea.focus();
+        void load();
+      }
+    }
+  };
+  void load();
+  chatRefresh = setInterval(load, 2500);
+}
+
+function confirmAction(order, action, label) {
+  const fields = {
+    pickup: `<label class="check-field"><input required name="cash" type="checkbox"> Saya sudah menerima ${rupiah(order.total)} tunai dan menjemput barang.</label>`,
+    complete: '<label class="field"><span>PIN dari penerima</span><input name="pin" required autocomplete="off" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="4 digit PIN"></label>',
+    issue: '<label class="field"><span>Alasan kendala</span><textarea name="reason" maxlength="300" required></textarea></label>',
+    assign: action === 'assign' ? `<label class="field"><span>Kurir online</span><select required name="courierId"><option value="">Pilih kurir</option>${state.couriers.filter(courier => courier.online).map(courier => `<option value="${courier.id}">${esc(courier.name)} · ${esc(courier.email)}</option>`).join('')}</select></label>` : ''
+  };
+  dialog.innerHTML = `<form id="action-form"><div class="dialog-heading"><div><p>${order.id}</p><h2>${esc(label)}</h2></div></div>${fields[action] || '<p>Konfirmasi untuk memperbarui status pesanan.</p>'}<div class="dialog-actions"><button type="button" class="secondary" id="back-detail">Kembali</button><button class="primary" type="submit">Konfirmasi</button></div><p class="form-error" role="alert" hidden></p></form>`;
+  dialog.querySelector('#back-detail').onclick = () => renderDetails(order);
+  const form = dialog.querySelector('form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    const data = Object.fromEntries(new FormData(form));
+    if (data.cash) data.cash = true;
+    try {
+      const updated = await api('/api/orders/' + order.id, { data: { action, ...data } });
+      await refresh(true);
+      if (dialog.open && (page !== 'kurir' || updated.courier || updated.status === 'waiting')) renderDetails(updated);
+      notify('Status pesanan diperbarui.');
+    } catch (error) {
+      const errorBox = form.querySelector('.form-error');
+      errorBox.hidden = false;
+      errorBox.textContent = error.message;
+      submit.disabled = false;
+    }
+  };
+}
+
+function renderCouriers() {
+  main.innerHTML = `${heading('Akun kurir', 'Buat akun kurir dan lihat siapa yang sedang online.')}
+    <form id="courier-form" class="card tariff-card">${cardTitle('user', 'Tambah kurir')}
+    <div class="field-grid"><label class="field"><span>Nama</span><input name="name" maxlength="100" required></label>
+    <label class="field"><span>Email</span><input name="email" type="email" maxlength="254" required></label>
+    ${mobileField}
+    <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required></label></div>
+    <p class="form-error" role="alert" hidden></p><button class="primary" type="submit">Buat akun kurir ${icon('plus', 17)}</button></form>
+    <section class="card courier-list"><h2>Daftar kurir</h2>${state.couriers.length ? state.couriers.map(courier => `<div><span><strong>${esc(courier.name)}</strong><small>${esc(courier.email)}</small><small data-courier-phone>${esc(courier.phone || 'Nomor ponsel belum diisi')}</small></span><span class="courier-actions"><span class="badge ${courier.online ? 'finished' : ''}">${courier.online ? 'Online' : 'Offline'}</span><button class="secondary" type="button" data-edit-courier="${courier.id}" aria-label="Edit nomor ponsel ${esc(courier.name)}">Edit</button></span></div>`).join('') : '<p>Belum ada akun kurir.</p>'}</section>`;
+  main.querySelectorAll('[data-edit-courier]').forEach(button => button.onclick = () => {
+    const courier = state.couriers.find(item => item.id === button.dataset.editCourier);
+    editCourierPhone(courier, button.closest('div').querySelector('[data-courier-phone]'));
+  });
+  main.querySelector('#courier-form').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    const errorBox = form.querySelector('.form-error');
+    errorBox.hidden = true;
+    button.disabled = true;
+    try {
+      const courier = await api('/api/couriers', { data: Object.fromEntries(new FormData(form)) });
+      if (page === 'mitra' && user?.role === 'admin') {
+        state.couriers.push(courier);
+        renderCouriers();
+        notify('Akun kurir dibuat.');
+      }
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      button.disabled = false;
+    }
+  };
+}
+
+function editCourierPhone(courier, phoneLabel) {
+  dialog.innerHTML = `<form><div class="dialog-heading"><div><p>${esc(courier.name)} · ${esc(courier.email)}</p><h2 id="courier-phone-title">Edit nomor ponsel</h2></div></div>
+    ${mobileField}<p class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" class="secondary" data-cancel>Batal</button><button type="submit" class="primary">Simpan</button></div></form>`;
+  dialog.setAttribute('aria-labelledby', 'courier-phone-title');
+  dialog.addEventListener('close', () => dialog.removeAttribute('aria-labelledby'), { once: true });
+  const form = dialog.querySelector('form');
+  form.elements.phone.value = courier.phone ?? '';
+  form.querySelector('[data-cancel]').onclick = () => dialog.close();
+  dialog.showModal();
+  form.elements.phone.focus();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type="submit"]');
+    const errorBox = form.querySelector('.form-error');
+    button.disabled = true;
+    errorBox.hidden = true;
+    try {
+      const updated = await api('/api/couriers/' + courier.id + '/phone', { data: { phone: form.elements.phone.value } });
+      if (phoneLabel.isConnected) {
+        courier.phone = updated.phone;
+        phoneLabel.textContent = updated.phone;
+        if (form.isConnected) dialog.close();
+        notify('Nomor ponsel kurir disimpan.');
+      }
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      button.disabled = false;
+    }
+  };
+}
+
+function renderTariff() {
+  const { settings } = state;
+  const fields = [['base', 'Tarif dasar'], ['per_km', 'Tarif per kilometer'], ['minimum', 'Tarif minimum']];
+  main.innerHTML = `${heading('Pengaturan tarif', 'Tentukan cara aplikasi menghitung ongkir untuk pesanan baru.')}
+    <form id="tariff" class="card tariff-card">${cardTitle('sliders', 'Tarif pengiriman', 'Total ongkir mengikuti tarif dasar dan jarak, dengan batas tarif minimum.')}
+      <div class="field-grid">${fields.map(([key, label]) => `<label class="field"><span>${label} (Rp)</span><input required name="${key}" type="number" min="${key === 'per_km' ? 1 : 0}" max="1000000" value="${settings[key]}"></label>`).join('')}</div>
+      <button class="primary" type="submit">Simpan tarif ${icon('check', 18)}</button>
+    </form>`;
+  document.querySelector('#tariff').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, Number(value)]));
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try { await api('/api/tariff', { data }); quote = null; notify('Tarif baru disimpan.'); }
+    catch (error) { notify(error.message, true); }
+    finally { button.disabled = false; }
+  };
+}
+
+async function refresh(force = false) {
+  if (!user || (!force && refreshing) || !['riwayat', 'kurir', 'admin'].includes(page)) return;
+  const seq = navSeq;
+  refreshing = true;
+  try {
+    const next = await api('/api/state');
+    if (seq !== navSeq) return;
+    const detailId = dialog.open ? dialog.querySelector('[data-order-detail]')?.dataset.orderDetail : null;
+    const previousDetail = detailId && state?.orders.find(order => order.id === detailId);
+    state = next;
+    if (detailId) {
+      const currentDetail = next.orders.find(order => order.id === detailId);
+      if (!currentDetail) dialog.close();
+      else if (JSON.stringify(previousDetail) !== JSON.stringify(currentDetail)) renderDetails(currentDetail);
+    }
+    const focus = document.activeElement;
+    if (force || (JSON.stringify(next) !== paintedState && (focus === main || !main.contains(focus)))) {
+      paintList();
+    }
+  } finally { refreshing = false; }
+}
+
+async function navigate() {
+  const seq = ++navSeq;
+  clearInterval(chatRefresh);
+  locationRequests.from = locationRequests.to = null;
+  quoteSeq++;
+  const [target, requestedThread] = location.hash.slice(1).split('/');
+  page = null;
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
+  map?.destroy();
+  map = null;
+  if (!user) {
+    return transitionCustomer(() => { if (seq === navSeq) renderAuth(); });
+  }
+  const customer = user.role === 'pemesan';
+  if (customer) void pushSettings.prepare(user.id);
+  const allowed = Object.hasOwn(pages, target) && (target === 'chat' ? user.role !== 'admin' : pages[target][0] === user.role);
+  const destination = allowed ? target : landing[user.role];
+
+  const show = (render, animate = true) => transitionCustomer(() => {
+    if (seq !== navSeq) return;
+    const newView = page !== destination;
+    page = destination;
+    chatThreadId = page === 'chat' && /^NY-[A-F0-9]{8}$/.test(requestedThread ?? '') ? requestedThread : null;
+    if (newView) {
+      if (page !== target) history.replaceState(null, '', portal.path + (page === landing[user.role] ? '' : '#' + page));
+      document.title = `${pages[page][1]} · NerapakYou`;
+      listFilter = 'all';
+      shell();
+      if (customer) window.scrollTo(0, 0);
+    }
+    render();
+    if (customer && newView) main.focus({ preventScroll: true });
+    if (newView) void refreshInbox();
+  }, animate);
+
+  if (destination === 'chat') return show(renderInbox);
+  if (destination === 'akun') return show(renderAccount);
+  if (destination === 'pesan') return show(renderBooking);
+  if (destination === 'beranda') return show(renderHome);
+  if (destination === 'ride') return show(() => { main.innerHTML = '<h1>NerapakRide</h1>'; });
+  if (customer && state) {
+    show(() => paintList(true));
+    if (seq === navSeq) void refresh().catch(() => {});
+    return;
+  }
+
+  if (!customer || !main.firstElementChild) {
+    show(() => { main.innerHTML = '<p role="status">Memuat halaman…</p>'; }, false);
+  }
+  if (seq !== navSeq) return;
+  try {
+    const next = await api('/api/state');
+    if (seq !== navSeq) return;
+    state = next;
+    show(() => {
+      if (destination === 'tarif') renderTariff();
+      else if (destination === 'mitra') renderCouriers();
+      else paintList(true);
+    });
+  } catch (error) {
+    if (seq === navSeq) {
+      show(() => {
+        main.innerHTML = '<p>Halaman belum dapat dimuat.</p><button class="secondary" id="reload">Muat ulang</button>';
+        document.querySelector('#reload').onclick = navigate;
+      });
+      notify(error.message, true);
+    }
+  }
+}
+
+try {
+  document.addEventListener('click', unlockChatAudio, true);
+  document.addEventListener('keydown', unlockChatAudio, true);
+  [config, user] = await Promise.all([api('/api/config'), api('/api/me')]);
+  addEventListener('hashchange', navigate);
+  await navigate();
+  setInterval(() => { void refresh().catch(() => {}); }, 4000);
+  setInterval(() => { void refreshInbox(); }, 3000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void refreshInbox(true);
+  });
+} catch (error) {
+  main.innerHTML = '<h1>NerapakYou</h1><p>Aplikasi belum dapat dibuka. Muat ulang halaman untuk mencoba kembali.</p>';
+  notify(error.message, true);
+}

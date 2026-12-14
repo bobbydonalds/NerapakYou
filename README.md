@@ -1,0 +1,75 @@
+# NerapakYou
+
+Versi awal aplikasi antar barang untuk uji coba lokal. Dibutuhkan Node.js 24 atau lebih baru.
+
+```powershell
+git clone https://github.com/bobbydonalds/NerapakYou.git
+cd NerapakYou
+npm.cmd ci
+npm.cmd start
+```
+
+Buka portal sesuai peran Anda. Data akun, pesanan, sesi, dan tarif tersimpan di `data/app.sqlite`.
+
+- [Pemesan](http://127.0.0.1:3000/)
+- [Admin](http://127.0.0.1:3000/admin)
+- [Kurir](http://127.0.0.1:3000/driver)
+
+Setiap portal hanya menerima akun yang sesuai. Portal pemesan menampilkan menu setelah pengguna mendaftar atau masuk. Sesi ketiga portal terpisah, sehingga keluar dari satu portal tidak mengakhiri sesi di portal lain.
+
+## Membuat akun
+
+- **Pemesan** memilih **Daftar sebagai pemesan** dari halaman login.
+- **Admin** dibuat dari terminal dalam folder proyek. Ganti email dan nama pada perintah, lalu simpan kata sandi yang tercetak di terminal.
+
+  ```powershell
+  npm.cmd run create-admin -- admin@contoh.id "Admin NerapakYou"
+  ```
+
+- **Kurir** dibuat oleh admin melalui menu **Akun kurir**. Setelah masuk di `/driver`, kurir memilih **Sedang offline** pada dasbornya untuk mulai menerima pesanan.
+
+Pesanan versi sebelumnya tetap tersimpan dan bisa dilihat admin. Pesanan itu belum terhubung ke akun pemesan sehingga tidak muncul di akun pemesan baru. Admin dapat menugaskan pesanan lama yang masih menunggu kepada kurir.
+
+## Uji pengantaran
+
+1. Dari **Kirim barang**, isi titik jemput dan tujuan. Tanpa kunci Geoapify, gunakan **Coba rute contoh**, cari salah satu lokasi contoh di Jakarta, atau pilih pin dari peta. Isi data barang dan kontak, lalu buat pesanan.
+2. Dari **Dasbor kurir**, terima pesanan. Pada penjemputan, konfirmasikan barang dan uang tunai telah diterima. Konfirmasi ini mencatat nominal sebagai lunas.
+3. Buka **Pesanan saya** untuk melihat PIN serah terima. Kembali ke **Dasbor kurir** dan masukkan PIN untuk menyelesaikan pengantaran.
+4. Dari **Manajemen pesanan**, pantau status dan jumlah tunai diterima, tugaskan kurir yang online, atau tangani laporan kendala. Gunakan **Pengaturan tarif** untuk mengubah ongkir pada estimasi berikutnya.
+
+Ongkir adalah nilai tertinggi antara tarif minimum dan tarif dasar ditambah jarak dikalikan tarif per kilometer, dibulatkan ke atas ke rupiah penuh. Konfirmasi menyimpan nominal yang ditampilkan. Estimasi berlaku 10 menit.
+
+## Mengaktifkan rute jalan
+
+Salin `.env.example` ke `.env`, isi `GEOAPIFY_API_KEY` dengan kunci dari [Geoapify](https://www.geoapify.com/pricing/), lalu mulai ulang server. Aplikasi akan menghitung jarak rute motor dan mencari alamat di Indonesia lewat Geoapify. Tanpa kunci, estimasi lokal memakai jarak garis lurus untuk simulasi.
+
+Peta memakai tile [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) secara bawaan. Untuk memakai tile Geoapify, isi `GEOAPIFY_TILE_KEY` dengan kunci terpisah untuk browser dan batasi origin sesuai penggunaan. Jika tile gagal dimuat, peta menampilkan skema berlabel. Jangan gunakan skema untuk menentukan titik pengantaran nyata.
+
+## Akses
+
+Secara bawaan server mendengarkan pada loopback. Pemesan melihat pesanan miliknya. Kurir melihat ringkasan antrean tanpa alamat dan kontak, lalu menerima detail setelah penugasan. Admin melihat seluruh pesanan. Untuk penggunaan melalui proksi HTTPS, atur `NERAPAKYOU_SECURE_COOKIE=1`. Jalankan `npm.cmd test` untuk menguji pembatasan akses tanpa mengubah database aplikasi.
+
+## Web Push untuk pemesan
+
+Dari **Akun saya**, pilih **Aktifkan notifikasi chat** dan setujui permintaan browser. Aktifkan per perangkat. Pemesan menerima notifikasi sistem untuk pesan baru dari kurir yang ditugaskan. Ketika notifikasi diketuk, NerapakYou membuka chat pesanan. Bunyi mengikuti pengaturan perangkat. Pemesan dapat mematikan notifikasi kapan saja dari halaman akun.
+
+Uji lokal dapat menggunakan `http://127.0.0.1:3000` di browser desktop yang mendukung Web Push. Untuk akses dari perangkat lain, tempatkan server di balik HTTPS dan isi `WEB_PUSH_SUBJECT` dengan URL HTTPS situs atau alamat kontak operator berawalan `mailto:`. Server harus tetap berjalan dan bisa menghubungi penyedia push. Di iPhone atau iPad, tambahkan NerapakYou ke Layar Utama sebelum mengaktifkan notifikasi.
+
+Kunci VAPID dan langganan perangkat tersimpan di SQLite. Jika database diganti, perangkat perlu mengaktifkan notifikasi lagi.
+
+### Uji dari HP pada jaringan yang sama
+
+Gunakan IPv4 privat komputer yang terhubung ke router. Komputer boleh tersambung lewat Ethernet dan HP melalui Wi-Fi pada jaringan lokal yang sama.
+
+```powershell
+./tools/setup-lan-https.ps1 -IpAddress 192.168.1.50
+npm.cmd run start:lan
+```
+
+Ganti alamat contoh bila IP komputer berubah. Jika server sudah berjalan, hentikan proses itu dulu sebelum menjalankan `start:lan`. Mode ini melayani alamat HTTPS di port 3443 pada IP yang dipilih dan alamat HTTP loopback untuk komputer. Kedua alamat memakai database yang sama.
+
+Pindahkan **hanya** file publik `NerapakYou-LAN-CA.cer` dari direktori yang tercetak ke HP dan percayai sertifikat uji itu pada perangkat tersebut. Di Android, gunakan menu pemasangan **sertifikat CA**. Di iPhone, pasang profil sertifikat lalu aktifkan **kepercayaan penuh** untuk CA uji di **Pengaturan → Umum → Mengenai → Pengaturan Kepercayaan Sertifikat**. Buka alamat HTTPS yang tercetak. Di iPhone, tambahkan situs ke Layar Utama dan buka dari ikonnya.
+
+Jika HP tidak dapat menjangkau port 3443, periksa aturan masuk Windows Firewall dan pastikan kedua perangkat berada pada subnet yang sama. Batasi aturan masuk ke TCP 3443, IP dan adaptor lokal yang dipakai, serta subnet lokal.
+
+Masuk sebagai pemesan di HP dan pilih **Akun saya → Aktifkan notifikasi chat**. Buat pesanan uji, lalu dari komputer masuk sebagai kurir dan ambil pesanan. Tutup tab pemesan di HP atau keluar dari tampilan aplikasi Layar Utama sambil tetap masuk. Kirim pesan baru dari akun kurir. Periksa notifikasi dan suara pada HP, lalu ketuk notifikasi untuk membuka chat pesanan. Server dan kedua perangkat perlu tetap terhubung ke internet agar penyedia push bisa mengirim notifikasi. Hapus CA uji dari HP setelah pengujian selesai.

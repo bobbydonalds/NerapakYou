@@ -1,0 +1,468 @@
+import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { isIPv4 } from 'node:net';
+import { networkInterfaces } from 'node:os';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { createAuth } from './auth.mjs';
+import { createCustomerPush } from './customer-push.mjs';
+import { portals } from './public/portals.js';
+
+const dataDir = new URL('./data/', import.meta.url);
+mkdirSync(dataDir, { recursive: true });
+const db = new DatabaseSync(process.env.NERAPAKYOU_DB || fileURLToPath(new URL('app.sqlite', dataDir)));
+const key = process.env.GEOAPIFY_API_KEY;
+const quotes = new Map();
+const places = [
+  { name: 'Monumen Nasional', address: 'Gambir, Jakarta Pusat', lat: -6.17539, lon: 106.82715 },
+  { name: 'Bundaran HI', address: 'Menteng, Jakarta Pusat', lat: -6.19492, lon: 106.8229 },
+  { name: 'Stasiun Gambir', address: 'Gambir, Jakarta Pusat', lat: -6.17672, lon: 106.83054 },
+  { name: 'Pasar Tanah Abang', address: 'Kampung Bali, Jakarta Pusat', lat: -6.18624, lon: 106.81517 },
+  { name: 'Taman Suropati', address: 'Menteng, Jakarta Pusat', lat: -6.1995, lon: 106.8328 },
+  { name: 'GBK', address: 'Senayan, Jakarta Pusat', lat: -6.21862, lon: 106.80245 }
+];
+db.exec(`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, base INTEGER, per_km INTEGER, minimum INTEGER, online INTEGER);
+INSERT OR IGNORE INTO settings VALUES (1, 5000, 2000, 10000, 1);
+CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, status TEXT NOT NULL, data TEXT NOT NULL);
+PRAGMA busy_timeout = 5000;`);
+const auth = createAuth(db, fail);
+db.exec('BEGIN IMMEDIATE');
+try {
+  const columns = db.prepare('PRAGMA table_info(orders)').all().map(column => column.name);
+  if (!columns.includes('owner_id')) db.exec('ALTER TABLE orders ADD COLUMN owner_id TEXT REFERENCES users(id)');
+  if (!columns.includes('courier_id')) db.exec('ALTER TABLE orders ADD COLUMN courier_id TEXT REFERENCES users(id)');
+  db.exec(`CREATE INDEX IF NOT EXISTS orders_owner ON orders(owner_id);
+    CREATE INDEX IF NOT EXISTS orders_courier ON orders(courier_id);
+    CREATE TABLE IF NOT EXISTS order_messages (
+      id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+      courier_id TEXT NOT NULL REFERENCES users(id), sender_id TEXT NOT NULL REFERENCES users(id),
+      client_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+      UNIQUE (order_id, courier_id, sender_id, client_id)
+    );
+    CREATE INDEX IF NOT EXISTS order_messages_thread ON order_messages(order_id, courier_id, id);
+    CREATE INDEX IF NOT EXISTS order_messages_courier ON order_messages(courier_id, id);
+    CREATE TABLE IF NOT EXISTS order_chat_reads (
+      order_id TEXT NOT NULL REFERENCES orders(id), courier_id TEXT NOT NULL REFERENCES users(id),
+      reader_id TEXT NOT NULL REFERENCES users(id), last_read_id INTEGER NOT NULL REFERENCES order_messages(id),
+      PRIMARY KEY (order_id, courier_id, reader_id)
+    );
+    COMMIT`);
+} catch (error) {
+  db.exec('ROLLBACK');
+  throw error;
+}
+const customerPush = createCustomerPush(db, fail);
+const getSettings = () => db.prepare('SELECT base, per_km, minimum FROM settings WHERE id = 1').get();
+const now = () => new Date().toISOString();
+const readOrder = row => ({ ...JSON.parse(row.data), id: row.id, status: row.status });
+const save = (order, previous, courierId) => db.prepare('UPDATE orders SET status = ?, data = ?, courier_id = ? WHERE id = ? AND status = ?')
+  .run(order.status, JSON.stringify(order), courierId, order.id, previous).changes;
+
+function fail(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
+function send(res, data, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+async function body(req) {
+  if (req.headers['content-type'] !== 'application/json') fail(415, 'Format permintaan tidak didukung.');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 32_768) fail(413, 'Permintaan terlalu besar.');
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks));
+    if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error();
+    return value;
+  } catch { fail(400, 'Data permintaan tidak valid.'); }
+}
+function field(value, label, max, required = true) {
+  const cleaned = typeof value === 'string' ? value.trim() : '';
+  if ((required && !cleaned) || cleaned.length > max) fail(400, `${label} tidak valid.`);
+  return cleaned;
+}
+function coordinates(value) {
+  if (!value || !Number.isFinite(value.lat) || Math.abs(value.lat) > 85 || !Number.isFinite(value.lon) || Math.abs(value.lon) > 180) {
+    fail(400, 'Koordinat lokasi tidak valid.');
+  }
+  return { lat: value.lat, lon: value.lon };
+}
+function point(value) {
+  return { ...coordinates(value), name: field(value.name, 'Nama lokasi', 200), address: field(value.address, 'Alamat', 250, false) };
+}
+function distance(a, b) {
+  const radians = Math.PI / 180;
+  const h = Math.sin((b.lat - a.lat) * radians / 2) ** 2 + Math.cos(a.lat * radians) * Math.cos(b.lat * radians) * Math.sin((b.lon - a.lon) * radians / 2) ** 2;
+  return 12_742_000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+async function geo(path, params) {
+  const url = new URL(`https://api.geoapify.com/v1/${path}`);
+  url.search = new URLSearchParams({ ...params, apiKey: key });
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (response.ok) return await response.json();
+  } catch { /* Keep upstream errors and URLs out of user responses. */ }
+  fail(503, 'Layanan peta sedang tidak tersedia. Coba lagi.');
+}
+async function estimate(a, b) {
+  const direct = distance(a, b);
+  if (direct < 20) fail(400, 'Titik jemput dan tujuan harus berjarak minimal 20 meter.');
+  if (!key) return { meters: Math.round(direct), geometry: [[[a.lon, a.lat], [b.lon, b.lat]]], mode: 'demo' };
+  const result = await geo('routing', { waypoints: `${a.lat},${a.lon}|${b.lat},${b.lon}`, mode: 'motorcycle', units: 'metric' });
+  const route = result.features?.[0];
+  const meters = route?.properties?.distance;
+  if (!(meters > 0) || !['LineString', 'MultiLineString'].includes(route.geometry?.type)) fail(422, 'Rute jalan tidak ditemukan. Coba titik lain.');
+  return { meters: Math.round(meters), geometry: route.geometry.type === 'LineString' ? [route.geometry.coordinates] : route.geometry.coordinates, mode: 'road' };
+}
+function contact(value, label) {
+  const name = field(value?.name, `Nama ${label}`, 100);
+  const phone = field(value?.phone, `Telepon ${label}`, 28);
+  if (!/^\+?[\d ()-]+$/.test(phone) || phone.replace(/\D/g, '').length < 7) fail(400, `Telepon ${label} tidak valid.`);
+  return { name, phone };
+}
+function visible(order, role, ownerId) {
+  const { pin, pinAttempts, ...data } = order;
+  data.chatAvailable = Boolean(ownerId && order.courier && role !== 'admin');
+  if (role === 'pemesan' && order.status === 'delivering') return { ...data, pin };
+  if (role === 'kurir' && order.status === 'waiting') {
+    const { id, status, total, meters, mode, createdAt } = data;
+    return { id, status, total, meters, mode, createdAt, item: 'Pengiriman barang', events: [] };
+  }
+  return data;
+}
+
+const messagingStatuses = new Set(['assigned', 'delivering', 'issue', 'returning']);
+const chatMessage = row => ({ id: row.id, senderId: row.sender_id, text: row.text, createdAt: row.created_at });
+
+function orderChat(orderId, user, input, markRead = false) {
+  if (!['pemesan', 'kurir'].includes(user.role)) fail(404, 'Percakapan tidak ditemukan.');
+  db.exec(input ? 'BEGIN IMMEDIATE' : 'BEGIN');
+  try {
+    const row = db.prepare('SELECT id, owner_id, courier_id, status FROM orders WHERE id = ?').get(orderId);
+    if (!row || (user.role === 'pemesan' ? row.owner_id : row.courier_id) !== user.id) fail(404, 'Percakapan tidak ditemukan.');
+    if (!row.owner_id || !row.courier_id) fail(409, 'Chat tersedia setelah pesanan diambil kurir.');
+    const canSend = messagingStatuses.has(row.status);
+    let result;
+    if (markRead) {
+      if (input.courierId !== row.courier_id) fail(409, 'Kurir pesanan berubah. Buka ulang chat.');
+      const id = input.lastReadId;
+      if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM order_messages WHERE id = ? AND order_id = ? AND courier_id = ?')
+        .get(id, row.id, row.courier_id)) fail(400, 'Pesan tidak ditemukan dalam percakapan ini.');
+      result = db.prepare(`INSERT INTO order_chat_reads VALUES (?, ?, ?, ?)
+        ON CONFLICT(order_id, courier_id, reader_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)
+        RETURNING last_read_id AS lastReadId`).get(row.id, row.courier_id, user.id, id);
+    } else if (input) {
+      if (input.courierId !== row.courier_id) fail(409, 'Kurir pesanan berubah. Buka ulang chat.');
+      const clientId = field(input.clientId, 'ID pesan', 80);
+      const message = field(input.text, 'Pesan', 500);
+      const existing = db.prepare(`SELECT * FROM order_messages WHERE order_id = ? AND courier_id = ? AND sender_id = ? AND client_id = ?`)
+        .get(row.id, row.courier_id, user.id, clientId);
+      if (!existing && !canSend) fail(409, 'Pesanan sudah berakhir. Riwayat chat masih dapat dibaca.');
+      const sent = existing ?? db.prepare(`INSERT INTO order_messages (order_id, courier_id, sender_id, client_id, text, created_at)
+        VALUES (?, ?, ?, ?, ?, ?) RETURNING *`).get(row.id, row.courier_id, user.id, clientId, message, now());
+      if (!existing && user.role === 'kurir') customerPush.enqueue(row.owner_id, sent.id);
+      result = chatMessage(sent);
+    } else {
+      const messages = db.prepare('SELECT * FROM order_messages WHERE order_id = ? AND courier_id = ? ORDER BY id')
+        .all(row.id, row.courier_id).map(chatMessage);
+      result = { courierId: row.courier_id, canSend, messages };
+    }
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function chatInbox(user) {
+  if (!['pemesan', 'kurir'].includes(user.role)) fail(404, 'Percakapan tidak ditemukan.');
+  const customer = user.role === 'pemesan';
+  const threads = db.prepare(`SELECT o.id AS orderId, o.courier_id AS courierId, peer.name AS peerName, o.status,
+    json_extract(o.data, '$.item') AS item, m.text AS lastText, m.sender_id AS lastSenderId,
+    COALESCE(m.created_at, json_extract(o.data, '$.createdAt')) AS updatedAt,
+    (SELECT COUNT(*) FROM order_messages AS unread
+      WHERE unread.order_id = o.id AND unread.courier_id = o.courier_id
+        AND unread.id > COALESCE(r.last_read_id, 0) AND unread.sender_id <> ?) AS unread
+    FROM orders AS o JOIN users AS peer ON peer.id = ${customer ? 'o.courier_id' : 'o.owner_id'}
+    LEFT JOIN order_messages AS m ON m.id = (
+      SELECT id FROM order_messages WHERE order_id = o.id AND courier_id = o.courier_id ORDER BY id DESC LIMIT 1
+    )
+    LEFT JOIN order_chat_reads AS r ON r.order_id = o.id AND r.courier_id = o.courier_id AND r.reader_id = ?
+    WHERE o.${customer ? 'owner_id' : 'courier_id'} = ? AND o.owner_id IS NOT NULL AND o.courier_id IS NOT NULL
+    ORDER BY updatedAt DESC, o.rowid DESC`).all(user.id, user.id, user.id);
+  const incoming = db.prepare(`SELECT COALESCE(MAX(m.id), 0) AS incomingCursor,
+    COALESCE(MAX(CASE WHEN o.courier_id = m.courier_id THEN m.id END), 0) AS latestIncomingId
+    FROM order_messages AS m JOIN orders AS o ON o.id = m.order_id
+    WHERE m.sender_id <> ? AND ${customer ? 'o.owner_id' : 'm.courier_id'} = ?`).get(user.id, user.id);
+  return { threads, unread: threads.reduce((total, thread) => total + thread.unread, 0), ...incoming };
+}
+function transition(order, user, input, row) {
+  const { role } = user;
+  const { action } = input;
+  const previous = order.status;
+  const rules = {
+    accept: ['kurir', 'waiting', 'assigned', 'Kurir menerima pesanan'],
+    assign: ['admin', 'waiting', 'assigned', 'Admin menugaskan kurir'],
+    release: ['admin', 'assigned', 'waiting', 'Pesanan dikembalikan ke antrean'],
+    pickup: ['kurir', 'assigned', 'delivering', 'Barang dijemput dan tunai diterima'],
+    complete: ['kurir', 'delivering', 'finished', 'Barang diserahkan dengan PIN'],
+    issue: ['kurir', 'delivering', 'issue', 'Kurir melaporkan kendala'],
+    retry: ['admin', 'issue', 'delivering', 'Admin meminta percobaan ulang'],
+    return: ['admin', 'issue', 'returning', 'Admin meminta pengembalian barang'],
+    returned: ['kurir', 'returning', 'returned', 'Barang dikembalikan ke pengirim'],
+    cancel: ['pemesan', 'waiting', 'cancelled', 'Pemesan membatalkan pesanan'],
+    adminCancel: ['admin', 'waiting', 'cancelled', 'Admin membatalkan pesanan']
+  };
+  const rule = Object.hasOwn(rules, action) && rules[action];
+  if (!rule || role !== rule[0]) fail(403, 'Tindakan tidak tersedia untuk peran ini.');
+  if (previous !== rule[1]) fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+  let courierId = row.courier_id;
+  if (['assign', 'accept'].includes(action)) {
+    const id = action === 'accept' ? user.id : field(input.courierId, 'Kurir', 36);
+    const courier = db.prepare("SELECT id, name, online FROM users WHERE id = ? AND role = 'kurir'").get(id);
+    if (!courier?.online) fail(409, 'Pilih kurir yang sedang online.');
+    courierId = courier.id;
+    order.courier = courier.name;
+  }
+  if (action === 'release') {
+    courierId = null;
+    order.courier = null;
+  }
+  if (action === 'pickup') {
+    if (input.cash !== true) fail(400, 'Konfirmasi penerimaan uang tunai terlebih dahulu.');
+    order.paidAt = now();
+  }
+  if (action === 'complete') {
+    if (!order.paidAt) fail(409, 'Pembayaran tunai belum tercatat.');
+    const time = Date.now();
+    const attempts = order.pinAttempts?.until > time ? order.pinAttempts : { count: 0, until: time + 15 * 60_000 };
+    if (attempts.count >= 5) fail(429, 'Terlalu banyak percobaan PIN. Coba lagi dalam 15 menit.');
+    if (input.pin !== order.pin) {
+      order.pinAttempts = { ...attempts, count: attempts.count + 1 };
+      save(order, previous, courierId);
+      fail(400, 'PIN serah terima salah.');
+    }
+    delete order.pinAttempts;
+  }
+  if (action === 'issue') order.issue = field(input.reason, 'Alasan kendala', 300);
+  order.status = rule[2];
+  order.events.push({ text: action === 'issue' ? `${rule[3]} — ${order.issue}` : rule[3], at: now() });
+  if (!save(order, previous, courierId)) fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+}
+
+async function api(req, res, url, path, portal) {
+  const method = req.method;
+  if (method === 'POST' && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) fail(403, 'Asal permintaan tidak diizinkan.');
+  if (method === 'GET' && path === '/api/config') return send(res, { routing: Boolean(key), tileKey: process.env.GEOAPIFY_TILE_KEY || '', places });
+  if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
+    const registering = path === '/api/register';
+    if (registering && portal.role !== 'pemesan') fail(404, 'Halaman atau tindakan tidak ditemukan.');
+    const input = await body(req);
+    const previous = portal.role === 'pemesan' ? auth.current(req, portal) : null;
+    const user = registering ? await auth.register(req, res, portal, input) : await auth.login(req, res, portal, input);
+    if (previous && previous.user.id !== user.id) customerPush.dropSession(previous.tokenHash);
+    return send(res, user, registering ? 201 : 200);
+  }
+  if (method === 'POST' && path === '/api/logout') {
+    await body(req);
+    const session = portal.role === 'pemesan' ? auth.current(req, portal) : null;
+    if (session) customerPush.dropSession(session.tokenHash);
+    auth.clear(req, res, portal);
+    return send(res, {});
+  }
+  const session = auth.current(req, portal);
+  if (method === 'GET' && path === '/api/me') return send(res, session?.user ?? null);
+  if (!session) fail(401, 'Silakan masuk untuk melanjutkan.');
+  const { user, tokenHash } = session;
+  const { role } = user;
+  if (role === 'pemesan') {
+    if (method === 'GET' && path === '/api/push') {
+      return send(res, { publicKey: customerPush.publicKey });
+    }
+    if (method === 'POST' && path === '/api/push/subscribe') {
+      const input = await body(req);
+      if (auth.current(req, portal)?.tokenHash !== tokenHash) fail(401, 'Silakan masuk untuk melanjutkan.');
+      customerPush.subscribe(user.id, tokenHash, input);
+      return send(res, {});
+    }
+    if (method === 'POST' && path === '/api/push/unsubscribe') {
+      const { endpoint } = await body(req);
+      customerPush.unsubscribe(user.id, endpoint);
+      return send(res, {});
+    }
+  }
+  if (method === 'GET' && path === '/api/chats') return send(res, chatInbox(user));
+  if (method === 'POST' && path === '/api/profile' && role === 'pemesan') {
+    return send(res, auth.updateCustomerProfile(user.id, await body(req)));
+  }
+  if (method === 'GET' && path === '/api/state') {
+    const rows = role === 'admin' ? db.prepare('SELECT * FROM orders ORDER BY rowid DESC').all()
+      : role === 'pemesan' ? db.prepare('SELECT * FROM orders WHERE owner_id = ? ORDER BY rowid DESC').all(user.id)
+      : db.prepare("SELECT * FROM orders WHERE courier_id = ? OR (status = 'waiting' AND owner_id IS NOT NULL) ORDER BY rowid DESC").all(user.id);
+    const settings = role === 'admin' ? getSettings() : role === 'kurir' ? { online: user.online } : {};
+    const couriers = role === 'admin' ? db.prepare("SELECT id, name, email, phone, online FROM users WHERE role = 'kurir' ORDER BY name, email").all() : [];
+    return send(res, { settings, couriers, orders: rows.map(row => visible(readOrder(row), role, row.owner_id)) });
+  }
+  if (method === 'POST' && path === '/api/couriers' && role === 'admin') return send(res, await auth.add(await body(req), 'kurir'), 201);
+  const courierPhone = /^\/api\/couriers\/([a-f0-9-]{36})\/phone$/.exec(path);
+  if (method === 'POST' && courierPhone && role === 'admin') {
+    const { phone } = await body(req);
+    return send(res, auth.updateCourierPhone(courierPhone[1], phone));
+  }
+  if (method === 'GET' && path === '/api/search' && role === 'pemesan') {
+    const q = field(url.searchParams.get('q'), 'Pencarian', 160);
+    if (q.length < 3) return send(res, []);
+    if (!key) return send(res, places.filter(place => `${place.name} ${place.address}`.toLowerCase().includes(q.toLowerCase())));
+    const result = await geo('geocode/autocomplete', { text: q, filter: 'countrycode:id', lang: 'id', limit: '6' });
+    return send(res, (result.features ?? []).map(({ properties: p }) => ({ name: p.address_line1 || p.formatted, address: p.address_line2 || '', lat: p.lat, lon: p.lon })));
+  }
+  if (method === 'POST' && path === '/api/reverse-geocode' && role === 'pemesan') {
+    const { lat, lon } = coordinates(await body(req));
+    if (!key) return send(res, null);
+    const result = await geo('geocode/reverse', { lat, lon, lang: 'id', limit: 1 });
+    const place = result.features?.[0]?.properties;
+    const street = [place?.street, place?.housenumber].filter(Boolean).join(' ');
+    const name = (place?.street ? street : place?.address_line1 || place?.formatted)?.trim().slice(0, 200);
+    if (!name) return send(res, null);
+    const address = (place.formatted || [name, place.address_line2].filter(Boolean).join(', ')).trim().slice(0, 250);
+    return send(res, { lat, lon, name, address, hasStreet: Boolean(place.street || place.result_type === 'street') });
+  }
+  if (method === 'POST' && path === '/api/quote' && role === 'pemesan') {
+    const input = await body(req);
+    const from = point(input.from);
+    const to = point(input.to);
+    const route = await estimate(from, to);
+    const tariff = getSettings();
+    const total = Math.max(tariff.minimum, tariff.base + Math.ceil(route.meters * tariff.per_km / 1000));
+    for (const [id, quote] of quotes) if (quote.expires <= Date.now()) quotes.delete(id);
+    const quote = { id: randomUUID(), from, to, ...route, total, expires: Date.now() + 10 * 60_000 };
+    quotes.set(quote.id, { ...quote, tokenHash });
+    return send(res, quote);
+  }
+  if (method === 'POST' && path === '/api/orders' && role === 'pemesan') {
+    const input = await body(req);
+    const quote = quotes.get(input.quoteId);
+    if (!quote || quote.tokenHash !== tokenHash || quote.expires <= Date.now()) fail(409, 'Estimasi kedaluwarsa. Hitung ongkir kembali.');
+    const id = `NY-${randomUUID().split('-')[0].toUpperCase()}`;
+    const order = {
+      id, status: 'waiting', from: quote.from, to: quote.to, meters: quote.meters, geometry: quote.geometry,
+      mode: quote.mode, total: quote.total, sender: contact(input.sender, 'pengirim'), recipient: contact(input.recipient, 'penerima'),
+      pickupNote: field(input.pickupNote, 'Catatan alamat jemput', 250, false),
+      destinationNote: field(input.destinationNote, 'Catatan alamat tujuan', 250, false),
+      item: field(input.item, 'Jenis barang', 80), note: field(input.note, 'Catatan', 300, false),
+      pin: String(randomInt(1000, 10000)), createdAt: now(), events: [{ text: 'Pesanan dibuat', at: now() }]
+    };
+    db.prepare('INSERT INTO orders (id, status, data, owner_id) VALUES (?, ?, ?, ?)').run(id, order.status, JSON.stringify(order), user.id);
+    quotes.delete(quote.id);
+    return send(res, visible(order, role, user.id), 201);
+  }
+  const chatId = /^\/api\/orders\/(NY-[A-F0-9]{8})\/messages$/.exec(path);
+  if (chatId && method === 'GET') return send(res, orderChat(chatId[1], user));
+  if (chatId && method === 'POST') return send(res, orderChat(chatId[1], user, await body(req)), 201);
+  const chatReadId = /^\/api\/orders\/(NY-[A-F0-9]{8})\/messages\/read$/.exec(path);
+  if (chatReadId && method === 'POST') return send(res, orderChat(chatReadId[1], user, await body(req), true));
+  const actionId = /^\/api\/orders\/(NY-[A-F0-9]{8})$/.exec(path);
+  if (method === 'POST' && actionId) {
+    const input = await body(req);
+    const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(actionId[1]);
+    const queued = row?.status === 'waiting' && row.owner_id && input.action === 'accept';
+    if (!row || (role === 'pemesan' && row.owner_id !== user.id) ||
+        (role === 'kurir' && row.courier_id !== user.id && !queued)) fail(404, 'Pesanan tidak ditemukan.');
+    const order = readOrder(row);
+    transition(order, user, input, row);
+    return send(res, visible(order, role, row.owner_id));
+  }
+  if (method === 'POST' && path === '/api/online' && role === 'kurir') {
+    const { online } = await body(req);
+    if (typeof online !== 'boolean') fail(400, 'Status kurir tidak valid.');
+    db.prepare('UPDATE users SET online = ? WHERE id = ?').run(Number(online), user.id);
+    return send(res, { online });
+  }
+  if (method === 'POST' && path === '/api/tariff' && role === 'admin') {
+    const { base, per_km, minimum } = await body(req);
+    if (![base, per_km, minimum].every(n => Number.isInteger(n) && n >= 0 && n <= 1_000_000) || per_km === 0) fail(400, 'Masukkan tarif yang valid.');
+    db.prepare('UPDATE settings SET base = ?, per_km = ?, minimum = ? WHERE id = 1').run(base, per_km, minimum);
+    return send(res, getSettings());
+  }
+  fail(404, 'Halaman atau tindakan tidak ditemukan.');
+}
+
+const assets = { '/app.js': ['app.js', 'text/javascript'], '/portals.js': ['portals.js', 'text/javascript'], '/map.js': ['map.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css'], '/delivery-hero.png': ['delivery-hero.png', 'image/png'],
+  '/customer-push.js': ['customer-push.js', 'text/javascript'], '/sw.js': ['sw.js', 'text/javascript'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+  '/app-icon-192.png': ['app-icon-192.png', 'image/png'], '/app-icon-512.png': ['app-icon-512.png', 'image/png'] };
+const port = Number(process.env.PORT || 3000);
+
+async function handleRequest(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https://tile.openstreetmap.org https://maps.geoapify.com; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'");
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const route = /^(\/[^/]+)?(\/api\/.*)$/.exec(url.pathname);
+    if (route && Object.hasOwn(portals, route[1] || '/')) return await api(req, res, url, route[2], portals[route[1] || '/']);
+    const pagePath = url.pathname.replace(/\/$/, '') || '/';
+    const asset = Object.hasOwn(portals, pagePath) ? ['index.html', 'text/html'] : Object.hasOwn(assets, url.pathname) && assets[url.pathname];
+    if (!asset || req.method !== 'GET') fail(404, 'Halaman tidak ditemukan.');
+    const [file, type] = asset;
+    res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-cache' });
+    res.end(readFileSync(new URL(`./public/${file}`, import.meta.url)));
+  } catch (error) {
+    if (!error.status) console.error(error);
+    if (!res.headersSent) send(res, { error: error.status ? error.message : 'Terjadi kesalahan pada server.' }, error.status || 500);
+  }
+}
+
+function localHttps() {
+  const host = process.env.NERAPAKYOU_LAN_HOST;
+  if (!host) return;
+  const lanPort = Number(process.env.NERAPAKYOU_LAN_PORT || 3443);
+  const adapter = Object.values(networkInterfaces()).flat().find(info => info?.address === host && !info.internal);
+  if (!adapter || !isIPv4(host) || !/^(?:10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host) ||
+      !Number.isInteger(lanPort) || lanPort < 1024 || lanPort > 65535) {
+    throw new Error('Atur IP lokal dan port HTTPS yang valid dengan setup-lan-https.ps1.');
+  }
+  const ipv4Number = ip => ip.split('.').reduce((number, part) => (number << 8) + Number(part), 0);
+  const mask = ipv4Number(adapter.netmask);
+  const network = ipv4Number(host) & mask;
+  const sslDir = new URL(`./data/lan-https/${host}/`, import.meta.url);
+  const tls = {
+    key: readFileSync(new URL('server-key.pem', sslDir)),
+    cert: readFileSync(new URL('server.pem', sslDir)),
+    minVersion: 'TLSv1.2'
+  };
+  const authority = `${host}:${lanPort}`;
+  createHttpsServer(tls, (req, res) => {
+    const peer = req.socket.remoteAddress;
+    if (req.headers.host !== authority || !isIPv4(peer) || (ipv4Number(peer) & mask) !== network) {
+      return send(res, { error: 'Akses hanya tersedia dari jaringan lokal.' }, 403);
+    }
+    void handleRequest(req, res);
+  }).listen(lanPort, host, () => console.log(`NerapakYou melalui Wi-Fi/LAN di https://${authority}/`));
+}
+
+if (process.argv[2] === 'create-admin') {
+  const [, , , email, name] = process.argv;
+  const password = randomBytes(18).toString('base64url');
+  try {
+    const admin = await auth.add({ email, name, password }, 'admin');
+    console.log(`Email admin: ${admin.email}\nKata sandi: ${password}`);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+} else {
+  localHttps();
+  createServer(handleRequest).listen(port, '127.0.0.1', function () {
+    customerPush.start();
+    console.log(`NerapakYou tersedia di http://127.0.0.1:${this.address().port}`);
+  });
+}

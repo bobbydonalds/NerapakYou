@@ -1,0 +1,18 @@
+{
+  "name": "nerapakyou",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "start:lan": "node --env-file-if-exists=.env --env-file=data/lan-https/server.env server.mjs",
+    "create-admin": "node --env-file-if-exists=.env server.mjs create-admin",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "web-push": "^4.0.0"
+  }
+}
