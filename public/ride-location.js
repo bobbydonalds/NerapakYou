@@ -1,6 +1,7 @@
-export function createDriverLocation(api, onChange) {
+export function createOrderLocation(api, onChange, { customer = false } = {}) {
   let sharing;
   let notice;
+  let automaticOrder;
   const path = record => `/api/${record.ride ? 'rides' : 'deliveries'}/${record.orderId}/location`;
   const request = (record, action, data = {}) => ({
     data: { action, assignment: record.assignment, shareId: record.id, ...data }, signal: AbortSignal.timeout(7000)
@@ -44,7 +45,7 @@ export function createDriverLocation(api, onChange) {
       record.sent = true;
       await api(path(record), request(record, record.started ? 'update' : 'start', position));
       record.started = true;
-      if (sharing === record) message(record, 'Lokasi dibagikan. Biarkan portal pengemudi tetap terbuka.');
+      if (sharing === record) message(record, 'Lokasi dibagikan. Biarkan NerapakYou tetap terbuka.');
     } catch (error) {
       if (sharing !== record) return;
       if ([401, 403, 404, 409].includes(error.status)) {
@@ -72,37 +73,73 @@ export function createDriverLocation(api, onChange) {
     }
   }
 
+  function start(order) {
+    if (customer ? order.service !== 'ride' || order.status !== 'delivering' : !order.rideAssignment) return;
+    if (!window.isSecureContext || !navigator.geolocation) {
+      message({ orderId: order.id }, 'Buka portal melalui HTTPS untuk membagikan lokasi GPS.');
+      return;
+    }
+    if (sharing) void stop();
+    sharing = { orderId: order.id, ride: order.service === 'ride', assignment: order.rideAssignment, id: crypto.randomUUID() };
+    message(sharing, 'Mencari posisi GPS…');
+    sample(sharing);
+  }
+
   return {
     get orderId() { return sharing?.orderId; },
     status(id) { return notice?.orderId === id ? notice.text : ''; },
-    stop,
-    toggle(order) {
-      if (sharing?.orderId === order.id) {
-        void stop();
-        return;
-      }
-      if (!window.isSecureContext || !navigator.geolocation) {
-        message({ orderId: order.id }, 'Buka portal melalui HTTPS untuk membagikan lokasi GPS.');
-        return;
-      }
-      if (!order.rideAssignment) return;
-      void stop();
-      sharing = { orderId: order.id, ride: order.service === 'ride', assignment: order.rideAssignment, id: crypto.randomUUID() };
-      message(sharing, 'Mencari posisi GPS…');
-      sample(sharing);
+    stop(send) {
+      automaticOrder = undefined;
+      return stop(send);
     },
-    reconcile(orders) {
-      if (sharing && !orders.some(order => order.id === sharing.orderId && order.rideAssignment === sharing.assignment)) {
-        void stop(false);
-      }
+    syncAutomatic(order) {
+      if (order?.id === automaticOrder?.id && order?.rideAssignment === automaticOrder?.rideAssignment) return;
+      void stop();
+      automaticOrder = order;
+      if (order) start(order);
+    },
+    retryAutomatic() {
+      if (automaticOrder && !sharing) start(automaticOrder);
     },
     pagehide() {
+      automaticOrder = undefined;
       if (!sharing) return;
       if (sharing.sent) {
         const data = request(sharing, 'stop').data;
-        navigator.sendBeacon('/driver' + path(sharing), new Blob([JSON.stringify(data)], { type: 'application/json' }));
+        navigator.sendBeacon((customer ? '' : '/driver') + path(sharing), new Blob([JSON.stringify(data)], { type: 'application/json' }));
       }
       void stop(false);
+    }
+  };
+}
+
+export function createDeliveryLocations(api, onChange) {
+  const locations = new Map();
+  return {
+    status(id) { return locations.get(id)?.status(id); },
+    syncAutomatic(orders) {
+      const active = new Set(orders.map(order => order.id));
+      for (const [id, location] of locations) {
+        if (active.has(id)) continue;
+        locations.delete(id);
+        void location.stop(false);
+      }
+      for (const order of orders) {
+        if (!locations.has(order.id)) locations.set(order.id, createOrderLocation(api, onChange));
+        locations.get(order.id).syncAutomatic(order);
+      }
+    },
+    stop(send) {
+      const pending = [...locations.values()].map(location => location.stop(send));
+      locations.clear();
+      return Promise.all(pending);
+    },
+    retryAutomatic() {
+      for (const location of locations.values()) location.retryAutomatic();
+    },
+    pagehide() {
+      for (const location of locations.values()) location.pagehide();
+      locations.clear();
     }
   };
 }

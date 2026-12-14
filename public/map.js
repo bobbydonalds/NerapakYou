@@ -1,6 +1,7 @@
 const tileSize = 256;
 const center = { lat: -6.1848, lon: 106.8234 };
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const wrapOffset = (offset, width) => ((offset + width * 1.5) % width) - width / 2;
 function project({ lat, lon }, zoom) {
   const size = tileSize * 2 ** zoom;
   const sin = Math.sin(clamp(lat, -85, 85) * Math.PI / 180);
@@ -44,7 +45,7 @@ function drawSchematic(canvas) {
   ctx.restore();
 }
 
-export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker }) {
+export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker, followDriver = false, initialView }) {
   root.innerHTML = `<canvas class="map-drawing" aria-hidden="true"></canvas><div class="tiles" aria-hidden="true"></div><canvas class="map-route" aria-hidden="true"></canvas><div class="pins"></div><span class="map-source">Skema peta · memuat peta jalan</span><div class="zoom"><button type="button" data-zoom="1" aria-label="Perbesar peta">+</button><button type="button" data-zoom="-1" aria-label="Perkecil peta">−</button></div>`;
   root.tabIndex = 0;
   root.setAttribute('aria-label', onPoint
@@ -67,16 +68,22 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
     pins.append(pin);
     return [kind, pin];
   }));
-  let zoom = 15;
-  let focus = center;
+  let zoom = initialView?.zoom ?? 15;
+  let focus = initialView?.focus ?? center;
   let points = {};
   let route = [];
+  let connectors = [];
   let mode = '';
   let origin;
   let drag;
   let pinch;
   let viewRevision = 0;
   let sawTile = false;
+  let following = followDriver;
+  let cameraTarget;
+  let cameraZoom;
+  let cameraFrame;
+  const reducedMotion = followDriver && window.matchMedia('(prefers-reduced-motion: reduce)');
   const cache = new Map();
   const pointers = new Map();
   const attribution = `<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>${tileKey ? ' · <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>' : ''}`;
@@ -128,35 +135,85 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
     else if (sawTile) source.textContent = 'Skema peta · memuat peta jalan';
     const screen = point => {
       const p = project(point, zoom);
-      return [p.x - origin.x, p.y - origin.y];
+      return [w / 2 + wrapOffset(p.x - middle.x, tileSize * 2 ** zoom), p.y - origin.y];
     };
     const ctx = overlay.getContext('2d');
     ctx.clearRect(0, 0, w, h);
-    ctx.beginPath();
-    if (!drag?.preview) {
-      for (const line of route) line.forEach(([lon, lat], i) => {
+    function strokeRoute(lines, dashed) {
+      if (!lines.length || drag?.preview) return;
+      ctx.beginPath();
+      for (const line of lines) line.forEach(([lon, lat], i) => {
         const [x, y] = screen({ lon, lat });
         if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
       });
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash(dashed ? [8, 7] : []);
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#7150da';
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 8;
-    ctx.strokeStyle = '#fff';
-    ctx.stroke();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#7150da';
-    ctx.setLineDash(mode === 'demo' ? [8, 7] : []);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    strokeRoute(connectors, true);
+    strokeRoute(route, mode === 'demo' || mode === 'fallback');
     for (const [kind, pin] of Object.entries(markers)) {
       const point = drag?.kind === kind && drag.preview ? drag.preview : points[kind];
       pin.hidden = !point;
       if (!point) continue;
-      const [x, y] = screen(point);
+      const [x, y] = kind === 'driver' && following && cameraTarget ? [w / 2, h / 2] : screen(point);
       pin.style.left = `${x}px`;
       pin.style.top = `${y}px`;
     }
+  }
+  function followPosition(force = false) {
+    const position = points.driver;
+    if (!following || !position || pointers.size || !root.clientWidth || !root.clientHeight) return;
+    const to = project(position, 0);
+    let dxMax = 0;
+    let dyMax = 0;
+    const include = point => {
+      const p = project(point, 0);
+      dxMax = Math.max(dxMax, Math.abs(wrapOffset(p.x - to.x, tileSize)));
+      dyMax = Math.max(dyMax, Math.abs(p.y - to.y));
+    };
+    if (points.from) include(points.from);
+    if (points.to) include(points.to);
+    for (const line of route) for (const [lon, lat] of line) include({ lon, lat });
+    const horizontal = Math.max(1, root.clientWidth / 2 - Math.min(42, root.clientWidth / 4));
+    const vertical = Math.max(1, root.clientHeight / 2 - Math.min(60, root.clientHeight / 4));
+    const fitZoom = Math.log2(Math.min(horizontal / dxMax, vertical / dyMax));
+    const targetZoom = clamp(Math.floor(fitZoom * 4) / 4, 1, 17);
+    if (!force && cameraTarget?.lat === position.lat && cameraTarget?.lon === position.lon && cameraZoom === targetZoom) return;
+    const firstFix = !cameraTarget;
+    cameraTarget = position;
+    cameraZoom = targetZoom;
+    cancelAnimationFrame(cameraFrame);
+    if (reducedMotion.matches) {
+      focus = position;
+      zoom = targetZoom;
+      return;
+    }
+    if (firstFix && !initialView) focus = position;
+    const from = project(focus, 0);
+    const dx = wrapOffset(to.x - from.x, tileSize);
+    const initialZoom = zoom;
+    const startedAt = performance.now();
+    const animate = time => {
+      const progress = clamp((time - startedAt) / 850, 0, 1);
+      const ease = 1 - (1 - progress) ** 3;
+      focus = unproject(from.x + dx * ease, from.y + (to.y - from.y) * ease, 0);
+      zoom = initialZoom + (targetZoom - initialZoom) * ease;
+      paint();
+      if (progress < 1) cameraFrame = requestAnimationFrame(animate);
+    };
+    cameraFrame = requestAnimationFrame(animate);
+  }
+  function pauseFollowing() {
+    following = false;
+    cancelAnimationFrame(cameraFrame);
   }
   function pointAt(x, y) {
     const point = unproject(x, y, zoom);
@@ -167,6 +224,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
     return { x: x - rect.left - root.clientLeft, y: y - rect.top - root.clientTop };
   }
   function pan(x, y) {
+    pauseFollowing();
     const p = project(focus, zoom);
     focus = pointAt(p.x + x, p.y + y);
     viewRevision++;
@@ -186,6 +244,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
     pointers.set(event.pointerId, position);
     root.setPointerCapture(event.pointerId);
     if (pointers.size === 2) {
+      pauseFollowing();
       const { x, y, distance } = pinchPosition();
       pinch = { distance, zoom, anchor: pointAt(origin.x + x, origin.y + y) };
       drag = undefined;
@@ -227,6 +286,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
   function finishPointer(event, cancelled = false) {
     if (!pointers.delete(event.pointerId)) return;
     pinch = undefined;
+    followPosition();
     if (!drag) return;
     const gesture = drag;
     drag = undefined;
@@ -244,7 +304,11 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
   root.addEventListener('lostpointercapture', event => finishPointer(event, true));
   root.addEventListener('click', event => {
     const btn = event.target.closest('[data-zoom]');
-    if (btn) { zoom = clamp(zoom + Number(btn.dataset.zoom), 4, 19); viewRevision++; paint(); }
+    if (!btn) return;
+    pauseFollowing();
+    zoom = clamp(zoom + Number(btn.dataset.zoom), 4, 19);
+    viewRevision++;
+    paint();
   });
   root.addEventListener('keydown', event => {
     if (event.target !== root) return;
@@ -252,10 +316,17 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
     if (vector) { event.preventDefault(); pan(...vector); }
     if (event.key === 'Enter' && onPoint) { event.preventDefault(); onPoint(focus); }
   });
-  const observer = new ResizeObserver(paint);
+  const observer = new ResizeObserver(() => { followPosition(); paint(); });
   observer.observe(root);
   return {
+    get view() { return { focus, zoom }; },
     get viewRevision() { return viewRevision; },
+    resumeFollowing() {
+      if (!followDriver || !points.driver) return;
+      following = true;
+      followPosition(true);
+      paint();
+    },
     contains(point) {
       if (!origin) return false;
       const p = project(point, zoom);
@@ -265,6 +336,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
     update(nextPoints, quote, fit = false) {
       points = nextPoints;
       route = quote?.geometry || [];
+      connectors = quote?.connectors || [];
       mode = quote?.mode;
       if (fit && !pointers.size) {
         const list = [...Object.values(points).filter(Boolean), ...route.flat().map(([lon, lat]) => ({ lat, lon }))];
@@ -277,8 +349,12 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker })
           zoom = list.length === 1 ? 15 : clamp(Math.floor(Math.log2(Math.min(Math.max(100, root.clientWidth - 110) / (maxX - minX), Math.max(100, root.clientHeight - 130) / (maxY - minY)))), 4, 17);
         }
       }
+      followPosition();
       paint();
     },
-    destroy() { observer.disconnect(); }
+    destroy() {
+      cancelAnimationFrame(cameraFrame);
+      observer.disconnect();
+    }
   };
 }

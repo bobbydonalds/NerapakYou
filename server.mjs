@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
 import { createCustomerPush } from './customer-push.mjs';
+import { createLiveRideRoutes } from './live-ride-route.mjs';
 import { portals } from './public/portals.js';
 
 const dataDir = new URL('./data/', import.meta.url);
@@ -57,6 +58,12 @@ try {
     CREATE TRIGGER IF NOT EXISTS clear_ride_location
     AFTER UPDATE OF status, courier_id ON orders
     WHEN NEW.courier_id IS NOT OLD.courier_id OR NEW.status NOT IN ('assigned', 'delivering')
+    BEGIN DELETE FROM ride_locations WHERE order_id = OLD.id; END;
+    DELETE FROM ride_locations WHERE NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'clear_ride_pickup_location')
+      AND order_id IN (SELECT id FROM orders WHERE status = 'delivering' AND json_extract(data, '$.service') = 'ride');
+    CREATE TRIGGER IF NOT EXISTS clear_ride_pickup_location
+    AFTER UPDATE OF status ON orders
+    WHEN OLD.status = 'assigned' AND NEW.status = 'delivering' AND json_extract(NEW.data, '$.service') = 'ride'
     BEGIN DELETE FROM ride_locations WHERE order_id = OLD.id; END;
     UPDATE orders SET data = json_set(data, '$.rideAssignment', lower(hex(randomblob(16))))
     WHERE owner_id IS NOT NULL AND courier_id IS NOT NULL AND status IN ('assigned', 'delivering', 'issue')
@@ -130,15 +137,19 @@ async function geo(path, params) {
   } catch { /* Keep upstream errors and URLs out of user responses. */ }
   fail(503, 'Layanan peta sedang tidak tersedia. Coba lagi.');
 }
-async function estimate(a, b) {
+async function routeBetween(a, b) {
   const direct = distance(a, b);
-  if (direct < 20) fail(400, 'Titik jemput dan tujuan harus berjarak minimal 20 meter.');
   if (!key) return { meters: Math.round(direct), geometry: [[[a.lon, a.lat], [b.lon, b.lat]]], mode: 'demo' };
   const result = await geo('routing', { waypoints: `${a.lat},${a.lon}|${b.lat},${b.lon}`, mode: 'motorcycle', type: 'short', units: 'metric' });
   const route = result.features?.[0];
   const meters = route?.properties?.distance;
   if (!(meters > 0) || !['LineString', 'MultiLineString'].includes(route.geometry?.type)) fail(422, 'Rute jalan tidak ditemukan. Coba titik lain.');
   return { meters: Math.round(meters), geometry: route.geometry.type === 'LineString' ? [route.geometry.coordinates] : route.geometry.coordinates, mode: 'road' };
+}
+const liveRideRoutes = createLiveRideRoutes(routeBetween, distance);
+async function estimate(a, b) {
+  if (distance(a, b) < 20) fail(400, 'Titik jemput dan tujuan harus berjarak minimal 20 meter.');
+  return routeBetween(a, b);
 }
 function contact(value, label) {
   const name = field(value?.name, `Nama ${label}`, 100);
@@ -149,7 +160,9 @@ function contact(value, label) {
 function visible(order, role, ownerId) {
   const { rideAssignment, ...data } = order;
   data.chatAvailable = Boolean(ownerId && order.courier && role !== 'admin');
-  if (role === 'kurir' && rideAssignment && rideLocationStatuses.has(order.status)) data.rideAssignment = rideAssignment;
+  if (role === 'kurir' && rideAssignment && (order.status === 'assigned' || order.service !== 'ride' && order.status === 'delivering')) {
+    data.rideAssignment = rideAssignment;
+  }
   if (role === 'kurir' && order.status === 'waiting') {
     const { id, status, total, meters, mode, createdAt } = data;
     const service = order.service === 'ride' ? { service: 'ride', item: 'NerapakRide' } : { item: 'Pengiriman barang' };
@@ -176,10 +189,15 @@ function updateOrderLocation(id, ride, user, input) {
   }
   db.exec('BEGIN IMMEDIATE');
   try {
-    const row = db.prepare('SELECT * FROM orders WHERE id = ? AND courier_id = ? AND owner_id IS NOT NULL').get(id, user.id);
+    const customer = user.role === 'pemesan';
+    const row = customer
+      ? db.prepare('SELECT * FROM orders WHERE id = ? AND owner_id = ?').get(id, user.id)
+      : db.prepare('SELECT * FROM orders WHERE id = ? AND courier_id = ? AND owner_id IS NOT NULL').get(id, user.id);
     const order = row && readOrder(row);
     if (!order || (order.service === 'ride') !== ride) fail(404, 'Pesanan tidak ditemukan.');
-    if (!rideLocationStatuses.has(order.status) || !order.rideAssignment || assignment !== order.rideAssignment) {
+    const allowed = customer ? ride && order.status === 'delivering' && row.courier_id
+      : rideLocationStatuses.has(order.status) && (!ride || order.status === 'assigned') && order.rideAssignment && assignment === order.rideAssignment;
+    if (!allowed) {
       fail(409, 'Berbagi lokasi untuk penugasan ini sudah berakhir.');
     }
     if (action === 'stop') {
@@ -340,6 +358,7 @@ function transition(order, user, input, row) {
   order.status = rule[2];
   order.events.push({ text: reason ? `${rule[3]} — ${reason}` : rule[3], at: now() });
   if (!save(order, previous, courierId)) fail(409, 'Status pesanan sudah berubah. Muat ulang daftar.');
+  if (previous !== order.status) liveRideRoutes.clear(order.id);
 }
 
 async function api(req, res, url, path, portal) {
@@ -384,10 +403,28 @@ async function api(req, res, url, path, portal) {
     }
   }
   if (method === 'GET' && path === '/api/chats') return send(res, chatInbox(user));
+  if (method === 'GET' && path === '/api/rides/location-session' && ['pemesan', 'kurir'].includes(role)) {
+    const row = role === 'pemesan'
+      ? db.prepare(`SELECT * FROM orders WHERE owner_id = ? AND courier_id IS NOT NULL AND status = 'delivering'
+          AND json_extract(data, '$.service') = 'ride' ORDER BY rowid DESC LIMIT 1`).get(user.id)
+      : db.prepare(`SELECT * FROM orders WHERE courier_id = ? AND owner_id IS NOT NULL AND status = 'assigned'
+          AND json_extract(data, '$.service') = 'ride' ORDER BY rowid DESC LIMIT 1`).get(user.id);
+    if (!row) return send(res, null);
+    const { id, status, service, rideAssignment } = readOrder(row);
+    return send(res, { id, status, service, ...(role === 'kurir' ? { rideAssignment } : {}) });
+  }
+  if (method === 'GET' && path === '/api/deliveries/location-session' && role === 'kurir') {
+    const orders = db.prepare(`SELECT id, status, 'delivery' AS service, json_extract(data, '$.rideAssignment') AS rideAssignment
+      FROM orders WHERE courier_id = ? AND owner_id IS NOT NULL AND status IN ('assigned', 'delivering')
+      AND COALESCE(json_extract(data, '$.service'), 'delivery') = 'delivery' ORDER BY rowid DESC`).all(user.id);
+    return send(res, orders);
+  }
   const trackingPath = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})(\/photo)?$/.exec(path);
-  if (method === 'GET' && trackingPath && role === 'pemesan') {
+  if (method === 'GET' && trackingPath && (role === 'pemesan' || role === 'kurir' && !trackingPath[3])) {
     const [, service, id, photo] = trackingPath;
-    const row = db.prepare('SELECT * FROM orders WHERE id = ? AND owner_id = ?').get(id, user.id);
+    const row = role === 'pemesan'
+      ? db.prepare('SELECT * FROM orders WHERE id = ? AND owner_id = ?').get(id, user.id)
+      : db.prepare('SELECT * FROM orders WHERE id = ? AND courier_id = ? AND owner_id IS NOT NULL').get(id, user.id);
     const order = row && readOrder(row);
     if (!order || (order.service === 'ride') !== (service === 'rides')) fail(404, 'Pesanan tidak ditemukan.');
     const activeDriver = messagingStatuses.has(order.status) ? row.courier_id : null;
@@ -395,15 +432,30 @@ async function api(req, res, url, path, portal) {
       if (!activeDriver) fail(404, 'Foto pengemudi tidak tersedia.');
       return sendPhoto(res, auth.getCourierPhoto(activeDriver));
     }
-    return send(res, { ...visible(order, role, row.owner_id), driver: activeDriver ? auth.trackingDriver(activeDriver) : null, driverLocation: activeRideLocation(order) });
+    const location = activeRideLocation(order);
+    const passengerPhase = service === 'rides' && order.status === 'delivering';
+    const driverLocation = passengerPhase ? null : location;
+    const passengerLocation = passengerPhase ? location : null;
+    const liveRoute = liveRideRoutes.get(id, order.status, location, order.status === 'assigned' ? order.from : order.to);
+    if (role === 'kurir') return send(res, { status: order.status, driverLocation, passengerLocation, liveRoute });
+    return send(res, { ...visible(order, role, row.owner_id), driver: activeDriver ? auth.trackingDriver(activeDriver) : null,
+      driverLocation, liveRoute, ...(service === 'rides' ? { passengerLocation } : {}) });
   }
   const orderLocation = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})\/location$/.exec(path);
-  if (method === 'POST' && orderLocation && role === 'kurir') {
-    updateOrderLocation(orderLocation[2], orderLocation[1] === 'rides', user, await body(req));
+  if (method === 'POST' && orderLocation && (role === 'kurir' || role === 'pemesan' && orderLocation[1] === 'rides')) {
+    const input = await body(req);
+    if (auth.current(req, portal)?.tokenHash !== tokenHash) fail(401, 'Silakan masuk untuk melanjutkan.');
+    updateOrderLocation(orderLocation[2], orderLocation[1] === 'rides', user, input);
     return send(res, {});
   }
   if (method === 'POST' && path === '/api/profile' && role === 'pemesan') {
     return send(res, auth.updateCustomerProfile(user.id, await body(req)));
+  }
+  if (method === 'GET' && path === '/api/orders/active' && role === 'pemesan') {
+    const orders = db.prepare(`SELECT id, status, COALESCE(json_extract(data, '$.service'), 'delivery') AS service FROM orders
+      WHERE owner_id = ? AND status IN ('waiting', 'assigned', 'delivering', 'issue', 'returning')
+      ORDER BY rowid DESC`).all(user.id);
+    return send(res, orders);
   }
   if (method === 'GET' && path === '/api/state') {
     const rows = role === 'admin' ? db.prepare('SELECT * FROM orders ORDER BY rowid DESC').all()
@@ -588,7 +640,11 @@ if (process.argv[2] === 'create-admin') {
     const clearStaleLocations = db.prepare(`UPDATE ride_locations SET lat = NULL, lon = NULL, accuracy = NULL, observed_at = NULL
       WHERE observed_at <= ?`);
     clearStaleLocations.run(Date.now() - rideLocationLifetime);
-    setInterval(() => clearStaleLocations.run(Date.now() - rideLocationLifetime), rideLocationLifetime).unref();
+    setInterval(() => {
+      const time = Date.now();
+      clearStaleLocations.run(time - rideLocationLifetime);
+      liveRideRoutes.sweep(time);
+    }, rideLocationLifetime).unref();
     console.log(`NerapakYou tersedia di http://127.0.0.1:${this.address().port}`);
   });
 }

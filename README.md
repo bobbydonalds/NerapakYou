@@ -45,7 +45,11 @@ Total NerapakSend dan NerapakRide adalah nilai tertinggi antara tarif minimum da
 2. Pengemudi online menerima pesanan dari **Dasbor kurir**. Layar tunggu berubah otomatis menjadi peta rute dan detail pengemudi, dengan tombol telepon dan chat. Setelah penumpang naik, pengemudi memilih **Mulai perjalanan**. Pemesan bisa membuka kembali perjalanan aktif melalui **Pesanan saya**.
 3. Saat tiba di tujuan dan pembayaran tunai diterima, pengemudi memilih **Selesaikan perjalanan**. Tindakan ini langsung menyelesaikan pesanan dan mencatat pembayaran.
 
-Setelah menerima pesanan NerapakRide atau NerapakSend, pengemudi atau kurir dapat memilih **Bagikan lokasi GPS** dari detail pesanan. Izinkan akses lokasi dan biarkan portal tetap terbuka melalui HTTPS. Pemesan melihat posisi dan perkiraan jarak garis lurus ke titik jemput atau tujuan. Penanda menghilang jika posisi terakhir sudah berusia 30 detik, dan akses berhenti saat berbagi lokasi dihentikan atau pesanan berakhir.
+Untuk NerapakRide, GPS pengemudi aktif otomatis saat pesanan diterima. Setelah pengemudi memilih **Mulai perjalanan**, rute beralih otomatis ke GPS pemesan. Izinkan akses lokasi di browser dan biarkan NerapakYou terbuka di perangkat yang mengirim GPS. Kedua peta berbentuk persegi. Zoom menyesuaikan agar posisi aktif tetap di tengah sementara rute dan titik yang dituju tetap terlihat. Geser atau ubah zoom secara manual untuk menjeda pengikutan, lalu ketuk ikon lokasi untuk mengaktifkannya kembali.
+
+Jika posisi terdeteksi keluar dari jalur, server meminta rute motor baru dari posisi terbaru dengan jeda minimal 10 detik antarpermintaan rute pada tahap yang sama. Garis putus-putus menunjukkan perkiraan langsung saat rute jalan belum tersedia, atau bagian pendek antara pin GPS dan rute jalan. Tarif pesanan tetap mengikuti estimasi saat pemesanan.
+
+Untuk NerapakSend, GPS kurir aktif otomatis saat pesanan diterima. Peta persegi mengikuti kurir ke titik jemput, lalu ke tujuan setelah penjemputan dikonfirmasi. Gunakan HTTPS, izinkan akses lokasi, dan biarkan portal kurir tetap terbuka. Penanda menghilang jika posisi terakhir sudah berusia 30 detik. Berbagi lokasi berhenti saat tahap pelacakan berakhir atau kurir keluar dari portal.
 
 NerapakRide memakai pengaturan tarif dan sumber rute yang sama dengan NerapakSend. Admin bisa menugaskan pengemudi dan menangani laporan kendala melalui **Manajemen pesanan**.
 

@@ -217,14 +217,24 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   await call('one', 'orders', { ...input, pickupNote: 'a'.repeat(251) }, 400);
   await call('one', 'orders', { ...input, destinationNote: 'a'.repeat(251) }, 400);
   const created = await call('one', 'orders', input, 201);
+  const activeOrder = 'orders/active';
+  await call('guest', activeOrder, null, 401);
+  await call('courier', activeOrder, null, 404);
+  assert.deepEqual(await call('two', activeOrder), []);
+  assert.deepEqual(await call('one', activeOrder), [{ id: created.id, service: 'delivery', status: 'waiting' }]);
   assert.equal(created.total, quote.total);
   assert.equal(created.pickupNote, input.pickupNote);
   assert.equal(created.destinationNote, input.destinationNote);
   const deliveryTracking = 'deliveries/' + created.id;
+  const deliverySessions = 'deliveries/location-session';
   const deliveryPending = await call('one', deliveryTracking);
   assert.equal(deliveryPending.status, 'waiting');
   assert.equal(deliveryPending.driver, null);
   assert.equal(deliveryPending.driverLocation, null);
+  assert.equal(deliveryPending.liveRoute, null);
+  assert.deepEqual(await call('courier', deliverySessions), []);
+  await call('one', deliverySessions, null, 404);
+  await call('courier', deliveryTracking, null, 404);
   await call('two', deliveryTracking, null, 404);
   const route = 'orders/' + created.id;
   const messages = route + '/messages';
@@ -288,6 +298,9 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   await call('admin', route, { action: 'release' });
   const acceptedDelivery = await call('courier', route, { action: 'accept' });
   assert.equal(acceptedDelivery.chatAvailable, true);
+  assert.deepEqual(await call('courier', deliverySessions), [{ id: created.id, status: 'assigned', service: 'delivery', rideAssignment: acceptedDelivery.rideAssignment }]);
+  assert.deepEqual(await call('other', deliverySessions), []);
+  await call('other', deliveryTracking, null, 404);
   assert.deepEqual((await call('one', messages)).messages, [sent, answer]);
   const courierOrder = (await call('courier', 'state')).orders[0];
   assert.equal(courierOrder.sender.name, 'Pengirim');
@@ -309,7 +322,20 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.equal(deliveryPhoto.headers.get('content-type'), 'image/png');
   assert.deepEqual(Buffer.from(await deliveryPhoto.arrayBuffer()), photo);
   await call('two', deliveryTracking + '/photo', null, 404);
+  const deliveryApproach = { ...deliveryPosition, action: 'update', lat: places[2].lat, lon: places[2].lon };
+  await call('courier', deliveryTracking + '/location', deliveryApproach);
+  const pickupLine = [[deliveryApproach.lon, deliveryApproach.lat], [created.from.lon, created.from.lat]];
+  assert.deepEqual((await call('one', deliveryTracking)).liveRoute.geometry, [pickupLine]);
+  assert.deepEqual((await call('courier', deliveryTracking)).liveRoute.geometry, [pickupLine]);
   const picked = await call('courier', route, { action: 'pickup', cash: true });
+  assert.deepEqual(await call('courier', deliverySessions), [{ id: created.id, status: 'delivering', service: 'delivery', rideAssignment: acceptedDelivery.rideAssignment }]);
+  const destinationLine = [pickupLine[0], [created.to.lon, created.to.lat]];
+  const delivering = await call('one', deliveryTracking);
+  assert.deepEqual(delivering.liveRoute.geometry, [destinationLine]);
+  assert.equal(delivering.driverLocation.lat, deliveryApproach.lat);
+  assert.equal(delivering.passengerLocation, undefined);
+  await call('one', deliveryTracking + '/location', deliveryApproach, 404);
+  assert.deepEqual(await call('one', activeOrder), [{ id: created.id, service: 'delivery', status: 'delivering' }]);
   assert.ok(picked.paidAt);
   assert.equal(picked.pin, undefined);
   const legacyPin = new DatabaseSync(file);
@@ -328,6 +354,7 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   await call('one', route, { action: 'complete' }, 403);
   await call('other', route, { action: 'complete' }, 404);
   const delivered = await call('courier', route, { action: 'complete' });
+  assert.deepEqual(await call('one', activeOrder), []);
   assert.equal(delivered.status, 'finished');
   assert.equal(delivered.paidAt, picked.paidAt);
   assert.deepEqual(await call('courier', route, { action: 'complete' }), delivered);
@@ -335,6 +362,8 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.equal(finalDelivery.status, 'finished');
   assert.equal(finalDelivery.driver, null);
   assert.equal(finalDelivery.driverLocation, null);
+  assert.equal(finalDelivery.liveRoute, null);
+  assert.deepEqual(await call('courier', deliverySessions), []);
   assert.deepEqual(await call('one', messages), { courierId, canSend: false, messages: [sent, answer] });
   await call('courier', messages, { courierId, clientId: 'courier-2', text: 'Pesan setelah selesai.' }, 409);
 
@@ -372,9 +401,18 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     for (const key of ['passenger', 'pickupNote', 'from', 'to', 'pin']) assert.equal(queuedRide[key], undefined);
     await call('two', ridePath, { action: 'cancel' }, 404);
     const taken = await call('courier', ridePath, { action: 'accept' });
+    assert.deepEqual(await call('one', activeOrder), [{ id: ride.id, service: 'ride', status: 'assigned' }]);
     assert.equal(taken.status, 'assigned');
     assert.deepEqual(taken.passenger, passenger);
     assert.equal(taken.chatAvailable, true);
+    const locationSession = 'rides/location-session';
+    await call('guest', locationSession, null, 401);
+    await call('admin', locationSession, null, 404);
+    assert.equal(await call('other', locationSession), null);
+    assert.equal(await call('one', locationSession), null);
+    assert.deepEqual(await call('courier', locationSession), {
+      id: ride.id, service: 'ride', status: 'assigned', rideAssignment: taken.rideAssignment
+    });
     const tracked = await call('one', tracking);
     assert.equal(tracked.status, 'assigned');
     assert.deepEqual(tracked.driver, { name: 'courier', phone: '+6281234567890', plateNumber: 'KB 1234 AB', motorcycleType: 'Honda Beat', hasPhoto: true });
@@ -389,7 +427,7 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
       action: 'start', assignment: taken.rideAssignment, shareId: randomUUID(),
       lat: points.from.lat, lon: points.from.lon, accuracy: 12, ageMs: 0
     };
-    await call('one', locationPath, sample, 404);
+    await call('one', locationPath, sample, 409);
     await call('other', locationPath, sample, 404);
     await call('courier', locationPath, { ...sample, assignment: 'other' }, 409);
     await call('courier', locationPath, { ...sample, lat: 91 }, 400);
@@ -397,10 +435,20 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     const near = (await call('one', tracking)).driverLocation;
     assert.deepEqual([near.lat, near.lon, near.accuracy, near.distanceMeters], [sample.lat, sample.lon, 12, 0]);
     assert.ok(near.expiresInMs > 0 && near.expiresInMs <= 30_000);
+    assert.equal((await call('one', tracking)).liveRoute.status, 'nearby');
+    assert.equal((await call('courier', tracking)).driverLocation.lat, near.lat);
+    await call('other', tracking, null, 404);
     await call('two', tracking, null, 404);
-    const far = { ...sample, action: 'update', lat: points.to.lat, lon: points.to.lon };
+    const far = { ...sample, action: 'update', lat: points.to.lat, lon: points.to.lon, accuracy: 180 };
     await call('courier', locationPath, far);
-    assert.ok((await call('one', tracking)).driverLocation.distanceMeters > 300);
+    const coarseTracking = await call('one', tracking);
+    assert.ok(coarseTracking.driverLocation.distanceMeters > 300);
+    assert.equal(coarseTracking.liveRoute.lowAccuracy, true);
+    assert.deepEqual(coarseTracking.liveRoute.geometry[0], [[far.lon, far.lat], [sample.lon, sample.lat]]);
+    const pickupRoute = (await call('one', tracking)).liveRoute;
+    assert.equal(pickupRoute.mode, 'demo');
+    assert.deepEqual(pickupRoute.geometry[0], [[far.lon, far.lat], [sample.lon, sample.lat]]);
+    assert.deepEqual((await call('courier', tracking)).liveRoute, pickupRoute);
     const currentLocation = new DatabaseSync(file);
     try {
       currentLocation.prepare('UPDATE ride_locations SET observed_at = ? WHERE order_id = ?').run(Date.now() - 31_000, ride.id);
@@ -430,25 +478,49 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     assert.equal(started.status, 'delivering');
     assert.equal(started.paidAt, undefined);
     assert.equal(started.pin, undefined);
-    assert.equal((await call('one', tracking)).driverLocation.distanceMeters, 0);
+    assert.equal(started.rideAssignment, undefined);
+    assert.equal(await call('courier', locationSession), null);
+    assert.equal(await call('two', locationSession), null);
+    assert.deepEqual(await call('one', locationSession), { id: ride.id, service: 'ride', status: 'delivering' });
+    const boarding = await call('one', tracking);
+    assert.equal(boarding.driverLocation, null);
+    assert.equal(boarding.passengerLocation, null);
+    assert.equal(boarding.liveRoute, null);
+    await call('courier', locationPath, { ...far, assignment: reassigned.rideAssignment }, 409);
+    const passengerSample = { ...sample, assignment: undefined, shareId: randomUUID() };
+    await call('two', locationPath, passengerSample, 404);
+    await call('one', locationPath, passengerSample);
+    const inTrip = await call('one', tracking);
+    assert.equal(inTrip.driverLocation, null);
+    assert.equal(inTrip.passengerLocation.lat, passengerSample.lat);
+    assert.equal(inTrip.total, boarding.total);
+    const driverTracking = await call('courier', tracking);
+    assert.equal(driverTracking.passengerLocation.lat, passengerSample.lat);
+    assert.equal(driverTracking.liveRoute.mode, 'demo');
+    assert.deepEqual(driverTracking.liveRoute.geometry[0], [[sample.lon, sample.lat], [far.lon, far.lat]]);
     await call('one', ridePath, { action: 'cancel' }, 409);
     await call('courier', ridePath, { action: 'issue', reason: 'Ban bocor' });
     assert.equal((await call('one', tracking)).driverLocation, null);
+    assert.equal((await call('one', tracking)).passengerLocation, null);
+    await call('one', locationPath, { ...passengerSample, action: 'update' }, 409);
     await call('admin', ridePath, { action: 'return' }, 409);
     assert.equal((await call('admin', ridePath, { action: 'retry' })).status, 'delivering');
 
     const currentRide = (await call('one', 'state')).orders.find(order => order.id === ride.id);
     assert.equal(currentRide.pin, undefined);
     assert.equal((await call('one', tracking)).pin, undefined);
-    await call('courier', locationPath, { ...far, action: 'start', assignment: reassigned.rideAssignment });
+    await call('one', locationPath, passengerSample);
     const completed = await call('courier', ridePath, { action: 'complete' });
     assert.equal(completed.status, 'finished');
+    assert.equal(await call('one', locationSession), null);
     assert.ok(completed.paidAt);
     assert.equal(completed.pin, undefined);
     assert.deepEqual(await call('courier', ridePath, { action: 'complete' }), completed);
     assert.equal((await call('admin', 'state')).orders.find(order => order.id === ride.id).paidAt, completed.paidAt);
     assert.equal((await call('one', tracking)).driver, null);
     assert.equal((await call('one', tracking)).driverLocation, null);
+    assert.equal((await call('one', tracking)).passengerLocation, null);
+    await call('one', locationPath, passengerSample, 409);
     await call('one', tracking + '/photo', null, 404);
 
     const nextQuote = await call('one', 'quote', { ...points, service: 'ride' });
@@ -469,6 +541,14 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
       const { id } = await call('one', 'orders', { quoteId, service, ...details }, 201);
       return 'orders/' + id;
     }
+    const queuedRide = await book('ride');
+    const queuedDelivery = await book('delivery');
+    const summary = (path, service) => ({ id: path.split('/')[1], service, status: 'waiting' });
+    assert.deepEqual(await call('one', activeOrder), [summary(queuedDelivery, 'delivery'), summary(queuedRide, 'ride')]);
+    await call('one', queuedDelivery, { action: 'cancel' });
+    assert.deepEqual(await call('one', activeOrder), [summary(queuedRide, 'ride')]);
+    await call('one', queuedRide, { action: 'cancel' });
+    assert.deepEqual(await call('one', activeOrder), []);
     for (const service of ['ride', 'delivery']) {
       const waiting = await book(service);
       await call('courier', waiting, { action: 'courierCancel' }, 404);
@@ -494,12 +574,12 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     const assigned = await call('courier', ride, { action: 'accept' });
     await call('courier', ride, { action: 'pickup', boarded: true });
     const tracking = 'rides/' + assigned.id;
-    await call('courier', tracking + '/location', {
-      ...points.from, action: 'start', assignment: assigned.rideAssignment, shareId: randomUUID(), accuracy: 10, ageMs: 0
+    await call('one', tracking + '/location', {
+      ...points.from, action: 'start', shareId: randomUUID(), accuracy: 10, ageMs: 0
     });
-    assert.ok((await call('one', tracking)).driverLocation);
+    assert.ok((await call('one', tracking)).passengerLocation);
     assert.equal((await call('courier', ride, { action: 'courierCancel' })).status, 'cancelled');
-    assert.equal((await call('one', tracking)).driverLocation, null);
+    assert.equal((await call('one', tracking)).passengerLocation, null);
 
     const delivery = await book('delivery');
     await call('courier', delivery, { action: 'accept' });

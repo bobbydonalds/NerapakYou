@@ -1,7 +1,7 @@
 import { createMap } from './map.js';
 import { portals } from './portals.js';
 import { createPushSettings } from './customer-push.js';
-import { createDriverLocation } from './ride-location.js';
+import { createDeliveryLocations, createOrderLocation } from './ride-location.js';
 
 const portal = portals[location.pathname.replace(/\/$/, '') || '/'];
 const apiPrefix = portal.path === '/' ? '' : portal.path;
@@ -26,6 +26,7 @@ const icons = {
   list: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2m6 2V2M8.5 10H16m-7.5 4H16m-7.5 4H13"/>',
   bike: '<circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="m9 6 3 5h4l2.5 6.5M5.5 17.5 12 11m-3-5H6m12 1h-2"/>',
   motorcycle: '<circle cx="5.5" cy="17.5" r="3"/><circle cx="18.5" cy="17.5" r="3"/><path d="M2.5 16v-2a3 3 0 0 1 3-3H10l1.5 4H15l1-5.5-1.5-4H18m-6.5 9.5V18H8.5m7-10 3 9.5M5.5 14.5h4"/>',
+  food: '<path d="M4 3v5a3 3 0 0 0 6 0V3M7 3v18M19 21V3c-3 1-5 4-5 8v2h5"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   sliders: '<path d="M4 7h5m4 0h7M4 17h8m4 0h4"/><circle cx="11" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
@@ -50,6 +51,7 @@ const pages = {
   perjalanan: ['pemesan', 'Perjalanan NerapakRide', 'motorcycle'],
   pengiriman: ['pemesan', 'Pengiriman NerapakSend', 'box'],
   pesan: ['pemesan', 'NerapakSend', 'plus'],
+  food: ['pemesan', 'NerapakFood', 'food'],
   chat: ['pemesan', 'Chat', 'chat'],
   riwayat: ['pemesan', 'Pesanan saya', 'list'],
   akun: ['pemesan', 'Akun', 'user'],
@@ -105,19 +107,24 @@ let mapTarget;
 const locationRequests = { from: null, to: null };
 let toastTimer;
 let navSeq = 0;
-let refreshing = false;
+let refreshing;
 let listFilter = 'all';
 let paintedState;
 let chatRefresh;
 let chatThreadId;
 let stopOrderTracking;
+let stopDriverTracking;
 let chatInbox = null;
 let inboxVersion = 0;
 let inboxPending = false;
 let chatAudio;
 const chatBadge = '<span class="chat-unread" data-chat-unread hidden></span>';
 const pushSettings = createPushSettings(api, paintCustomerPush);
-const driverLocation = createDriverLocation(api, paintDriverSharing);
+const deliveryLocations = createDeliveryLocations(api, paintAutomaticLocation);
+const rideDriverLocation = createOrderLocation(api, paintAutomaticLocation);
+const passengerLocation = createOrderLocation(api, paintAutomaticLocation, { customer: true });
+let checkingAutomaticLocation = false;
+let signingOut = false;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let customerAnimation;
 
@@ -145,8 +152,14 @@ async function api(path, { data, authentication = true, signal } = {}) {
 }
 
 function clearUser(explicitLogout = false) {
-  if (portal.role === 'pemesan') pushSettings.reset(explicitLogout);
-  if (portal.role === 'kurir') void driverLocation.stop(false);
+  if (portal.role === 'pemesan') {
+    pushSettings.reset(explicitLogout);
+    void passengerLocation.stop(false);
+  }
+  if (portal.role === 'kurir') {
+    void deliveryLocations.stop(false);
+    void rideDriverLocation.stop(false);
+  }
   user = null;
   state = null;
   paintedState = null;
@@ -160,8 +173,10 @@ function clearUser(explicitLogout = false) {
 
 async function signOut(button) {
   button.disabled = true;
+  signingOut = true;
   try {
-    if (portal.role === 'kurir') await driverLocation.stop();
+    if (portal.role === 'kurir') await Promise.all([deliveryLocations.stop(), rideDriverLocation.stop()]);
+    if (portal.role === 'pemesan') await passengerLocation.stop();
     await api('/api/logout', { data: {} });
     clearUser(true);
     history.replaceState(null, '', portal.path);
@@ -169,6 +184,8 @@ async function signOut(button) {
   } catch (error) {
     button.disabled = false;
     notify(error.message, true);
+  } finally {
+    signingOut = false;
   }
 }
 
@@ -198,7 +215,16 @@ function shell() {
     sidebar.innerHTML = '';
     topbar.innerHTML = `<div class="customer-top">${brand}
       <a class="avatar customer-avatar" href="#akun" aria-label="Akun ${esc(user.name)}">${initials}</a></div>
-      <nav class="customer-nav" aria-label="Navigasi pemesan">${['beranda', 'chat', 'riwayat', 'akun'].map(key => `<a href="#${key}"${page === key ? ' aria-current="page"' : ''}${key === 'chat' ? ' data-chat-link' : ''}>${icon(pages[key][2], 22)}<span>${{ beranda: 'Beranda', chat: 'Chat', riwayat: 'Pesanan', akun: 'Akun' }[key]}</span>${key === 'chat' ? chatBadge : ''}</a>`).join('')}</nav>`;
+      <div class="customer-bottom">
+        ${page === 'beranda' ? `<section class="home-order-carousel" aria-label="Pesanan aktif" hidden>
+          <div class="home-order-track" data-home-orders></div>
+          <div class="home-order-pager" hidden>
+            <button type="button" data-home-order-step="-1" aria-label="Pesanan sebelumnya">${icon('back', 15)}</button>
+            <span data-home-order-position></span>
+            <button type="button" data-home-order-step="1" aria-label="Pesanan berikutnya">${icon('arrow', 15)}</button>
+          </div></section>` : ''}
+        <nav class="customer-nav" aria-label="Navigasi pemesan">${['beranda', 'chat', 'riwayat', 'akun'].map(key => `<a href="#${key}"${page === key ? ' aria-current="page"' : ''}${key === 'chat' ? ' data-chat-link' : ''}>${icon(pages[key][2], 22)}<span>${{ beranda: 'Beranda', chat: 'Chat', riwayat: 'Pesanan', akun: 'Akun' }[key]}</span>${key === 'chat' ? chatBadge : ''}</a>`).join('')}</nav>
+      </div>`;
     paintChatBadge();
     return;
   }
@@ -206,12 +232,9 @@ function shell() {
   sidebar.innerHTML = `${brand}<nav aria-label="Navigasi operasional"><div class="nav-group"><p>${roleLabels[role].toUpperCase()}</p>
     ${Object.keys(pages).filter(key => pages[key][0] === role).map(nav).join('')}</div></nav>`;
   topbar.innerHTML = `<div class="crumb"><span>${roleLabels[role]}</span>${icon('right', 15)}<strong>${title}</strong></div>
-    <div class="profile">${role === 'kurir' ? '<button type="button" class="driver-location-stop" data-stop-driver-location hidden>Hentikan GPS</button>' : ''}<span class="avatar">${initials}</span><span class="profile-label">${esc(user.name)}</span><button class="icon-button" id="logout" aria-label="Keluar" title="Keluar">${icon('logout')}</button></div>
+    <div class="profile"><span class="avatar">${initials}</span><span class="profile-label">${esc(user.name)}</span><button class="icon-button" id="logout" aria-label="Keluar" title="Keluar">${icon('logout')}</button></div>
     ${role === 'kurir' && page !== 'chat' ? `<a href="#chat" class="driver-chat-fab" data-chat-link aria-label="Chat" title="Chat">${icon('chat', 26)}${chatBadge}</a>` : ''}`;
   topbar.querySelector('#logout').onclick = event => signOut(event.currentTarget);
-  const stopLocation = topbar.querySelector('[data-stop-driver-location]');
-  if (stopLocation) stopLocation.onclick = () => void driverLocation.stop();
-  paintDriverSharing();
   paintChatBadge();
 }
 
@@ -272,8 +295,104 @@ function renderHome() {
     <img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high"></section>
     <nav class="customer-services" aria-label="Layanan NerapakYou">
       <a href="#ride" class="shortcut"><span class="shortcut-icon mint">${icon(pages.ride[2], 25)}</span><strong>${pages.ride[1]}</strong></a>
+      <a href="#food" class="shortcut"><span class="shortcut-icon peach">${icon(pages.food[2], 25)}</span><strong>${pages.food[1]}</strong></a>
       <a href="#pesan" class="shortcut"><span class="shortcut-icon violet">${icon('box', 25)}</span><strong>${pages.pesan[1]}</strong></a>
     </nav>`;
+  const track = topbar.querySelector('[data-home-orders]');
+  const pager = topbar.querySelector('.home-order-pager');
+  wireHomeOrderSwipe(track);
+  track.addEventListener('scroll', () => paintHomeOrderPager(track, pager), { passive: true });
+  pager.addEventListener('click', event => {
+    const step = event.target.closest('[data-home-order-step]');
+    if (!step) return;
+    scrollHomeOrders(track, homeOrderIndex(track) + Number(step.dataset.homeOrderStep));
+  });
+  void refresh().catch(() => {});
+}
+
+const homeOrderIndex = track => Math.max(0, Math.min(track.childElementCount - 1, Math.round(track.scrollLeft / (track.clientWidth || 1))));
+
+function scrollHomeOrders(track, index) {
+  track.scrollTo({ left: index * track.clientWidth, behavior: reduceMotion.matches ? 'auto' : 'smooth' });
+}
+
+function wireHomeOrderSwipe(track) {
+  let gesture;
+  let suppressClick = false;
+  track.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0 || track.childElementCount < 2) return;
+    suppressClick = false;
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, left: track.scrollLeft, index: homeOrderIndex(track) };
+  });
+  track.addEventListener('pointermove', event => {
+    if (gesture?.id !== event.pointerId) return;
+    const dx = event.clientX - gesture.x;
+    if (!gesture.swiping) {
+      const dy = Math.abs(event.clientY - gesture.y);
+      if (dy > 8 && dy > Math.abs(dx)) gesture = undefined;
+      if (!gesture || Math.abs(dx) < 8) return;
+      gesture.swiping = true;
+      suppressClick = true;
+      track.setPointerCapture(event.pointerId);
+      track.classList.add('is-swiping');
+    }
+    track.scrollLeft = gesture.left - dx;
+  });
+  function settle(event, cancelled = false) {
+    if (gesture?.id !== event.pointerId) return;
+    const { swiping, x, index } = gesture;
+    gesture = undefined;
+    if (!swiping) return;
+    const dx = event.clientX - x;
+    const next = !cancelled && Math.abs(dx) >= 35 ? index - Math.sign(dx) : index;
+    track.scrollLeft = next * track.clientWidth;
+    track.classList.remove('is-swiping');
+  }
+  track.addEventListener('pointerup', settle);
+  track.addEventListener('pointercancel', event => settle(event, true));
+  track.addEventListener('lostpointercapture', event => {
+    if (event.target === track) settle(event, true);
+  });
+  track.addEventListener('click', event => {
+    if (suppressClick && event.detail > 0) event.preventDefault();
+    suppressClick = false;
+  }, true);
+}
+
+function paintHomeOrderPager(track, pager) {
+  const index = homeOrderIndex(track);
+  const count = track.childElementCount;
+  pager.hidden = count < 2;
+  pager.querySelector('[data-home-order-position]').textContent = `${index + 1}/${count}`;
+  pager.querySelector('[data-home-order-step="-1"]').disabled = index === 0;
+  pager.querySelector('[data-home-order-step="1"]').disabled = index >= count - 1;
+}
+
+function paintHomeActiveOrders(orders) {
+  const track = topbar.querySelector('[data-home-orders]');
+  if (!track || track.classList.contains('is-swiping')) return;
+  const key = JSON.stringify(orders);
+  if (track.dataset.orders === key) return;
+  track.dataset.orders = key;
+  const previousIndex = homeOrderIndex(track);
+  const visibleOrder = track.children[previousIndex]?.dataset.orderId;
+  const focusedOrder = track.contains(document.activeElement) && document.activeElement.dataset.orderId;
+  const carousel = track.closest('.home-order-carousel');
+  carousel.hidden = !orders.length;
+  carousel.classList.toggle('has-order-pager', orders.length > 1);
+  document.body.classList.toggle('has-home-active-order', orders.length > 0);
+  track.innerHTML = orders.map(order => {
+    const ride = order.service === 'ride';
+    return `<a class="home-active-order" href="${esc(trackingHash(order))}" data-order-id="${esc(order.id)}" draggable="false">
+      <span class="home-active-icon">${icon(ride ? pages.ride[2] : 'box', 20)}</span>
+      <span class="home-active-copy"><small>${ride ? pages.ride[1] : pages.pesan[1]} · ${esc(order.id)}</small>
+        <strong>${esc(orderStatus(order))}</strong></span>${icon('right', 18)}</a>`;
+  }).join('');
+  const index = orders.findIndex(order => order.id === visibleOrder);
+  track.scrollLeft = (index >= 0 ? index : Math.max(0, Math.min(previousIndex, orders.length - 1))) * track.clientWidth;
+  const focusIndex = orders.findIndex(order => order.id === focusedOrder);
+  if (focusIndex >= 0) track.children[focusIndex].focus({ preventScroll: true });
+  paintHomeOrderPager(track, carousel.querySelector('.home-order-pager'));
 }
 
 function paintCustomerPush() {
@@ -516,7 +635,7 @@ function openOrderTracking(order, button) {
   ], { duration: 440, easing: 'cubic-bezier(.2,.75,.25,1)' });
 }
 
-const trackingHeader = ride => `<header class="ride-header"><a href="#riwayat" aria-label="Kembali ke Pesanan saya">${icon('back', 21)}</a>
+const trackingHeader = (ride, fixed = false) => `<header class="ride-header${fixed ? ' ride-header-fixed' : ''}"><a href="#beranda" aria-label="Kembali ke beranda">${icon('back', 21)}</a>
   <strong>${ride ? pages.ride[1] : pages.pesan[1]}</strong></header>`;
 
 function rideStops(order) {
@@ -524,7 +643,57 @@ function rideStops(order) {
     <li><span class="loc-marker to">B</span><div><small>Tujuan</small><strong>${esc(order.to.name)}</strong></div></li></ol>`;
 }
 
-function paintTracking(ride, order, message = '') {
+function trackingFarewell() {
+  return `<div class="ride-farewell">
+    <div class="wave-driver" aria-hidden="true">
+      <span class="wave-driver-jacket"></span>
+      <span class="wave-driver-arm"><i class="wave-driver-hand"></i></span>
+      <span class="wave-driver-face"></span>
+      <span class="wave-driver-helmet"></span>
+    </div></div>`;
+}
+
+function trackingMapPoints(order, position) {
+  return order.status === 'assigned' ? { from: order.from, driver: position } : { to: order.to, driver: position };
+}
+
+function liveRouteLabel(order, route) {
+  const label = order.status === 'assigned' ? 'Rute ke titik jemput' : 'Rute ke tujuan';
+  if (!route) return `${label} · menunggu GPS`;
+  const accuracy = route.lowAccuracy ? ' · GPS kurang akurat' : '';
+  if (route.status === 'calculating') return `${label} · garis lurus sementara${accuracy}`;
+  if (route.status === 'unavailable') return `${label} · garis lurus, rute jalan belum tersedia${accuracy}`;
+  if (route.status === 'nearby') return `${label} · garis lurus jarak dekat${accuracy}`;
+  if (route.mode === 'demo') return `${label} · garis lurus (demo)${accuracy}`;
+  return label + accuracy;
+}
+
+function paintAutomaticLocation() {
+  const customer = portal.role === 'pemesan';
+  const status = (customer ? main : dialog).querySelector('[data-auto-location-status]');
+  if (!status) return;
+  const location = customer ? passengerLocation : status.dataset.autoLocationService === 'delivery' ? deliveryLocations : rideDriverLocation;
+  const message = location.status(status.dataset.autoLocationStatus) || 'GPS aktif otomatis jika akses lokasi diizinkan.';
+  if (status.textContent !== message) status.textContent = message;
+}
+
+async function refreshAutomaticLocation() {
+  const account = user;
+  if (!account || account.role === 'admin' || signingOut || checkingAutomaticLocation) return;
+  checkingAutomaticLocation = true;
+  async function sync(service, location) {
+    try {
+      const orders = await api(`/api/${service}/location-session`, { signal: AbortSignal.timeout(7000) });
+      if (user === account && !signingOut) location.syncAutomatic(orders);
+    } catch { /* A temporary network error does not end an active tracking session. */ }
+  }
+  try {
+    if (account.role === 'pemesan') await sync('rides', passengerLocation);
+    else await Promise.all([sync('rides', rideDriverLocation), sync('deliveries', deliveryLocations)]);
+  } finally { checkingAutomaticLocation = false; }
+}
+
+function paintTracking(ride, order, message = '', initialView) {
   map?.destroy();
   map = null;
   const operator = ride ? 'pengemudi' : 'kurir';
@@ -545,35 +714,46 @@ function paintTracking(ride, order, message = '') {
     </section>`;
   } else {
     const { driver } = order;
+    const activeTracking = ['assigned', 'delivering'].includes(order.status);
+    const passengerPhase = ride && order.status === 'delivering';
+    const finished = order.status === 'finished';
     const telephone = driver?.phone?.replace(/[^+\d]/g, '');
     main.innerHTML = `<section class="ride-screen ride-accepted">
-      <div class="ride-map-stage"><div id="ride-route-map" class="map"></div>${trackingHeader(ride)}
-        <div class="ride-map-label">${icon('route', 16)} Rute ${ride ? 'perjalanan' : 'pengiriman'}${order.mode === 'demo' ? ' · Demo' : ''}</div>
-        <button type="button" class="ride-map-recenter" data-recenter-ride aria-label="Tampilkan lokasi ${operator} di peta" hidden>${icon('locate', 20)}</button>
-      </div>
+      ${activeTracking ? trackingHeader(ride, true) : ''}
+      ${finished ? trackingFarewell() : `<div class="ride-map-stage ride-map-square"><div id="ride-route-map" class="map"></div>${activeTracking ? '' : trackingHeader(ride)}
+        <div class="ride-map-label">${icon('route', 16)} <span data-live-ride-label>${activeTracking ? liveRouteLabel(order, null) : `Rute ${ride ? 'perjalanan' : 'pengiriman'}${order.mode === 'demo' ? ' · Demo' : ''}`}</span></div>
+        <button type="button" class="ride-map-recenter" data-recenter-ride aria-label="Ikuti lokasi GPS" hidden>${icon('locate', 20)}</button>
+      </div>`}
       <section class="ride-sheet">
-        <h1>${orderStatus(order)}</h1>
+        ${finished ? '' : `<h1>${orderStatus(order)}</h1>`}
         <p class="ride-connection" data-ride-connection role="status" hidden></p>
         ${driver ? `<div class="ride-driver">
           ${driver.hasPhoto ? `<img class="ride-driver-photo" src="${trackingEndpoint(ride, order.id)}/photo" alt="" width="54" height="54">` : `<span class="ride-driver-photo ride-driver-placeholder">${icon('user', 26)}</span>`}
           <div class="ride-driver-info"><strong>${esc(driver.name)}</strong>
             <span class="ride-driver-vehicle">${esc(driver.plateNumber || 'Plat belum diisi')} | ${esc(driver.motorcycleType || 'Jenis motor belum diisi')}</span></div>
         </div>
-        ${['assigned', 'delivering'].includes(order.status) ? `<div class="ride-gps"><span class="ride-gps-icon">${icon('locate', 19)}</span><div><strong data-ride-distance>Menunggu lokasi ${operator}</strong>
-          <small data-ride-gps-detail>Lokasi tampil setelah ${operator} membagikan GPS.</small></div></div>` : ''}
+        ${activeTracking ? `<div class="ride-gps"><span class="ride-gps-icon">${icon('locate', 19)}</span><div><strong data-ride-distance>Menunggu ${passengerPhase ? 'lokasi Anda' : `lokasi ${operator}`}</strong>
+          <small data-ride-gps-detail>Menunggu perangkat mengirim posisi GPS.</small></div></div>` : ''}
+        ${passengerPhase ? `<div class="driver-location-panel passenger-location-panel"><p data-auto-location-status="${order.id}" role="status"></p></div>` : ''}
+        ${ride && order.status === 'assigned' ? '<p class="cancellation-note">Saat perjalanan dimulai, GPS Anda akan dibagikan kepada pengemudi jika akses lokasi diizinkan.</p>' : ''}
         <div class="ride-contact">
           ${telephone ? `<a class="secondary" href="tel:${esc(telephone)}">${icon('phone', 17)} Telepon</a>` : ''}
           <a class="primary" href="#chat/${order.id}">${icon('chat', 18)} Chat</a>
         </div>` : ''}
         ${driver && order.status !== 'returning' ? `<p class="cancellation-note">Jika perlu membatalkan, hubungi ${operator} lewat chat.</p>` : ''}
+        ${finished ? `<strong class="ride-finished-service">${ride ? pages.ride[1] : pages.pesan[1]}</strong>` : ''}
         ${rideStops(order)}
         <div class="ride-sheet-payment"><span>${order.paidAt ? 'Tunai lunas' : order.status === 'cancelled' ? 'Dibatalkan' : payment}</span><strong>${rupiah(order.total)}</strong></div>
         ${order.cancelledByCourier ? `<p class="cancellation-note">Pesanan dibatalkan oleh ${operator}.${order.cancelReason ? ` ${esc(order.cancelReason)}` : ''}</p>` : ''}
         ${details}
+        ${finished ? `<footer class="ride-finished-row"><a class="secondary" href="#beranda">${icon('back', 18)} Kembali</a><h1>${ride ? 'Perjalanan Selesai' : 'Pengiriman Selesai'}</h1></footer>` : ''}
       </section>
     </section>`;
-    map = createMap(main.querySelector('#ride-route-map'), { tileKey: config.tileKey, driverMarker: icon('motorcycle', 19) });
-    map.update({ from: order.from, to: order.to }, order, true);
+    if (!finished) {
+      map = createMap(main.querySelector('#ride-route-map'), { tileKey: config.tileKey, driverMarker: icon(passengerPhase ? 'user' : 'motorcycle', 19), followDriver: activeTracking, initialView });
+      map.update(activeTracking ? trackingMapPoints(order) : { from: order.from, to: order.to }, activeTracking ? null : order, !initialView);
+    }
+    paintAutomaticLocation();
   }
   const cancel = main.querySelector('[data-cancel-tracking]');
   if (cancel) cancel.onclick = () => confirmAction(order, 'cancel', 'Batalkan pesanan', () => { location.hash = 'riwayat'; });
@@ -586,6 +766,7 @@ function trackOrder(ride, id, initialOrder) {
   const operator = ride ? 'pengemudi' : 'kurir';
   const operatorName = ride ? 'Pengemudi' : 'Kurir';
   let position;
+  let routeState;
   let seenPosition = false;
   let timer;
   let positionExpiry;
@@ -596,17 +777,19 @@ function trackOrder(ride, id, initialOrder) {
     clearTimeout(positionExpiry);
   };
   paintTracking(ride, current);
-  function renderPosition(next, resetMap = false) {
+  function renderPosition(next, route, resetMap = false) {
     const recenter = main.querySelector('[data-recenter-ride]');
     const title = main.querySelector('[data-ride-distance]');
     const detail = main.querySelector('[data-ride-gps-detail]');
     if (!map || !title || !detail || !recenter) return;
-    if (next || position || resetMap) {
-      const points = { from: current.from, to: current.to, driver: next };
-      const fit = Boolean(next && map.viewRevision === 0 && (!position || !map.contains(next)));
-      if (resetMap || position?.lat !== next?.lat || position?.lon !== next?.lon) map.update(points, current, fit);
-      recenter.onclick = () => map.update(points, current, true);
+    const passengerPhase = ride && current.status === 'delivering';
+    const nextRouteState = JSON.stringify(route);
+    if (resetMap || position?.lat !== next?.lat || position?.lon !== next?.lon || routeState !== nextRouteState) {
+      map.update(trackingMapPoints(current, next), route);
     }
+    recenter.onclick = map.resumeFollowing;
+    routeState = nextRouteState;
+    main.querySelector('[data-live-ride-label]').textContent = liveRouteLabel(current, route);
     position = next;
     seenPosition ||= Boolean(next);
     recenter.hidden = !next;
@@ -614,40 +797,46 @@ function trackOrder(ride, id, initialOrder) {
       const near = next.distanceMeters + next.accuracy <= 300;
       const distance = next.distanceMeters < 1000 ? `${format.format(next.distanceMeters)} m` : km(next.distanceMeters);
       const target = current.status === 'assigned' ? 'titik jemput' : 'tujuan';
-      title.textContent = near ? `${operatorName} sudah dekat` : `${operatorName} berjarak ${distance}`;
+      title.textContent = passengerPhase ? `Lokasi Anda · ${distance} ke tujuan` : near ? `${operatorName} sudah dekat` : `${operatorName} berjarak ${distance}`;
       detail.textContent = `${near ? distance + ' · ' : ''}Jarak garis lurus ke ${target}`;
     } else {
-      title.textContent = seenPosition ? `Lokasi ${operator} belum diperbarui` : `Menunggu lokasi ${operator}`;
-      detail.textContent = seenPosition ? 'Menunggu posisi GPS terbaru.' : `Lokasi tampil setelah ${operator} membagikan GPS.`;
+      const source = passengerPhase ? 'Anda' : operator;
+      title.textContent = seenPosition ? `Lokasi ${source} belum diperbarui` : `Menunggu lokasi ${source}`;
+      detail.textContent = 'Menunggu posisi GPS terbaru.';
     }
   }
   async function update() {
     try {
-      const { driverLocation: nextLocation, ...order } = await api(trackingEndpoint(ride, id), { signal: AbortSignal.timeout(7000) });
+      const { driverLocation: driver, passengerLocation: passenger, liveRoute, ...order } = await api(trackingEndpoint(ride, id), { signal: AbortSignal.timeout(7000) });
       if (stopped) return;
+      const nextLocation = ride && order.status === 'delivering' ? passenger : driver;
       const changed = JSON.stringify(order) !== JSON.stringify(current);
       if (changed) {
         const statusChanged = current && current.status !== order.status;
+        const initialView = current?.status === 'assigned' && order.status === 'delivering' ? map?.view : undefined;
         current = order;
-        paintTracking(ride, current);
+        paintTracking(ride, current, '', initialView);
         if (statusChanged && dialog.open) {
           if (dialog.querySelector('[data-order-detail]')?.dataset.orderDetail === order.id) renderDetails(order);
           else dialog.close();
         }
-        if (order.status === 'waiting') {
+        if (statusChanged) {
           position = undefined;
           seenPosition = false;
+          routeState = undefined;
         }
         if (statusChanged && !dialog.open) main.focus({ preventScroll: true });
       }
-      renderPosition(nextLocation, changed);
+      if (ride && order.status === 'delivering' && changed) void refreshAutomaticLocation();
+      renderPosition(nextLocation, liveRoute, changed);
       clearTimeout(positionExpiry);
-      if (nextLocation) positionExpiry = setTimeout(() => renderPosition(null), nextLocation.expiresInMs);
+      if (nextLocation) positionExpiry = setTimeout(() => renderPosition(null, null), nextLocation.expiresInMs);
       const connection = main.querySelector('[data-ride-connection]');
       if (connection) connection.hidden = true;
     } catch (error) {
       if (stopped) return;
       if (error.status === 404) {
+        if (passengerLocation.orderId === id) void passengerLocation.stop(false);
         paintTracking(ride, null, 'Buka Pesanan saya untuk melihat pesanan Anda.');
         stopOrderTracking();
         return;
@@ -892,24 +1081,65 @@ function renderOrderStop(place, contact, kind, note, navigation) {
     </div>${navigation ? '' : `<a class="icon-button" href="https://www.openstreetmap.org/?mlat=${place.lat}&amp;mlon=${place.lon}#map=17/${place.lat}/${place.lon}" target="_blank" rel="noopener" aria-label="Buka titik ${label} di OpenStreetMap">${icon('pin', 17)}</a>`}</div>`;
 }
 
-function paintDriverSharing() {
-  const stop = topbar.querySelector('[data-stop-driver-location]');
-  if (stop) stop.hidden = !driverLocation.orderId;
-  const button = dialog.querySelector('[data-share-driver-location]');
-  if (!button) return;
-  const id = button.dataset.shareDriverLocation;
-  const active = driverLocation.orderId === id;
-  button.textContent = active ? 'Hentikan berbagi lokasi' : 'Bagikan lokasi GPS';
-  dialog.querySelector('[data-driver-location-status]').textContent =
-    driverLocation.status(id) || 'Bagikan posisi agar pemesan tahu seberapa dekat Anda.';
+function trackDriverOrder(order, root, initialView) {
+  const label = dialog.querySelector('[data-driver-route-label]');
+  const recenter = dialog.querySelector('[data-driver-recenter]');
+  const ride = order.service === 'ride';
+  const passengerPhase = ride && order.status === 'delivering';
+  const driverMap = createMap(root, { tileKey: config.tileKey, driverMarker: icon(passengerPhase ? 'user' : 'motorcycle', 19), followDriver: true, initialView });
+  recenter.onclick = driverMap.resumeFollowing;
+  let timer;
+  let expiry;
+  let stopped = false;
+  stopDriverTracking = () => {
+    stopped = true;
+    clearTimeout(timer);
+    clearTimeout(expiry);
+    driverMap.destroy();
+    return { id: order.id, status: order.status, view: driverMap.view };
+  };
+  function paint(next, route, fit = false) {
+    driverMap.update(trackingMapPoints(order, next), route, fit);
+    label.textContent = liveRouteLabel(order, route);
+    recenter.hidden = !next;
+  }
+  async function update() {
+    if (stopped) return;
+    if (!root.isConnected || !dialog.open) return stopDriverTracking();
+    try {
+      const tracking = await api(trackingEndpoint(ride, order.id), { signal: AbortSignal.timeout(7000) });
+      if (stopped || !root.isConnected || !dialog.open) return;
+      if (tracking.status !== order.status) {
+        paint(null, null);
+        return;
+      }
+      const next = passengerPhase ? tracking.passengerLocation : tracking.driverLocation;
+      paint(next, tracking.liveRoute);
+      clearTimeout(expiry);
+      if (next) expiry = setTimeout(() => paint(null, null), next.expiresInMs);
+    } catch (error) {
+      if (stopped || !root.isConnected || !dialog.open) return;
+      if ([401, 404].includes(error.status)) {
+        paint(null, null);
+        return;
+      }
+      label.textContent = 'Rute belum diperbarui · mencoba lagi';
+    }
+    timer = setTimeout(update, 2000);
+  }
+  paint(null, null, !initialView);
+  void update();
 }
 
 function renderDetails(order) {
+  const previousTracking = stopDriverTracking?.();
+  stopDriverTracking = undefined;
   const role = pages[page][0];
   const ride = order.service === 'ride';
   const driverLabel = ride ? 'pengemudi' : 'kurir';
   const buttons = [];
   const { status: progress } = order;
+  const showTracking = role === 'kurir' && order.chatAvailable && ['assigned', 'delivering'].includes(progress);
   const add = (action, label, primary = false) => buttons.push(`<button type="button" class="${primary ? 'primary' : 'secondary'}" data-action="${action}">${label}</button>`);
   if (role === 'pemesan' && progress === 'waiting') add('cancel', 'Batalkan pesanan');
   if (role === 'kurir') {
@@ -934,24 +1164,27 @@ function renderDetails(order) {
       ${renderOrderStop(order.from, ride ? order.passenger : order.sender, 'from', order.pickupNote, role === 'kurir')}
       ${renderOrderStop(order.to, order.recipient, 'to', order.destinationNote, role === 'kurir')}
     </div>` : '<p class="queue-privacy">Alamat dan kontak akan terlihat setelah pesanan ditugaskan kepada Anda.</p>'}
+    ${showTracking ? `<div class="detail-live-ride"><p data-driver-route-label></p><div class="driver-map-stage"><div class="map" data-driver-live-map></div>
+      <button type="button" class="ride-map-recenter" data-driver-recenter aria-label="Ikuti lokasi GPS" hidden>${icon('locate', 20)}</button></div>
+      ${ride && progress === 'delivering' ? '<small>Posisi mengikuti GPS pemesan.</small>' : ''}</div>` : ''}
     <div class="detail-facts"><div><span>Pembayaran</span><strong>${order.paidAt ? 'Tunai lunas' : ride ? 'Tunai saat tiba' : 'Tunai saat dijemput'}</strong></div>${order.courier ? `<div><span>${ride ? 'Pengemudi' : 'Kurir'}</span><strong>${esc(order.courier)}</strong></div>` : ''}${order.mode === 'demo' ? '<div><span>Jarak</span><strong>Estimasi garis lurus (demo)</strong></div>' : ''}${order.note ? `<div><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ''}</div>
-    ${role === 'kurir' && order.rideAssignment ? `<div class="driver-location-panel">
-      <p data-driver-location-status role="status"></p>
-      <button type="button" class="secondary" data-share-driver-location="${order.id}">Bagikan lokasi GPS</button></div>` : ''}
+    ${showTracking && (!ride || progress === 'assigned') ? `<div class="driver-location-panel"><p data-auto-location-status="${order.id}" data-auto-location-service="${ride ? 'ride' : 'delivery'}" role="status"></p></div>` : ''}
     ${order.chatAvailable ? `<button type="button" class="secondary order-chat" id="open-chat">${icon('chat', 18)} Chat dengan ${role === 'kurir' ? 'pemesan' : driverLabel}</button>` : ''}
     ${role === 'pemesan' && order.chatAvailable && ['assigned', 'delivering', 'issue'].includes(progress) ? `<p class="cancellation-note">Jika perlu membatalkan, hubungi ${driverLabel} lewat chat.</p>` : ''}
     ${order.events.length ? `<h3>Aktivitas pesanan</h3><ol class="timeline">${order.events.map(event => `<li><span>${esc(event.text)}</span><small>${date.format(new Date(event.at))}</small></li>`).join('')}</ol>` : ''}
     ${role === 'kurir' && ride && progress === 'delivering' ? '<p class="queue-privacy">Selesaikan perjalanan setelah pembayaran tunai diterima.</p>' : ''}
     ${buttons.length ? `<div class="dialog-actions">${buttons.join('')}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();
+  if (showTracking) paintAutomaticLocation();
+  const trackingRoot = dialog.querySelector('[data-driver-live-map]');
+  if (trackingRoot) {
+    const initialView = previousTracking?.id === order.id && previousTracking.status === 'assigned' && progress === 'delivering'
+      ? previousTracking.view : undefined;
+    trackDriverOrder(order, trackingRoot, initialView);
+  }
   dialog.querySelector('#close-dialog').onclick = () => dialog.close();
   const chat = dialog.querySelector('#open-chat');
   if (chat) chat.onclick = () => { location.hash = 'chat/' + order.id; };
-  const shareLocation = dialog.querySelector('[data-share-driver-location]');
-  if (shareLocation) {
-    shareLocation.onclick = () => driverLocation.toggle(order);
-    paintDriverSharing();
-  }
   const actions = dialog.querySelectorAll('[data-action]');
   actions.forEach(button => button.onclick = () => {
     if (button.dataset.action === 'complete') void completeOrder(order, button, actions);
@@ -967,7 +1200,7 @@ async function completeOrder(order, button, actions) {
     const updated = await api('/api/orders/' + order.id, { data: { action: 'complete' } });
     if (sequence !== navSeq) return;
     state.orders = state.orders.map(item => item.id === updated.id ? updated : item);
-    driverLocation.reconcile(state.orders);
+    if (user?.role === 'kurir') void refreshAutomaticLocation();
     paintList();
     if (dialog.open && button.isConnected) renderDetails(updated);
     notify('Pesanan selesai.');
@@ -1234,6 +1467,7 @@ function confirmAction(order, action, label, onUpdate) {
     if (data.boarded) data.boarded = true;
     try {
       const updated = await api('/api/orders/' + order.id, { data: { action, ...data } });
+      if (user?.role === 'kurir') void refreshAutomaticLocation();
       if (onUpdate) {
         if (form.isConnected) onUpdate(updated);
       } else {
@@ -1391,16 +1625,21 @@ function renderTariff() {
 }
 
 async function refresh(force = false) {
-  if (!user || (!force && refreshing) || !['riwayat', 'kurir', 'admin'].includes(page)) return;
   const seq = navSeq;
-  refreshing = true;
+  if (!user || (!force && refreshing?.seq === seq) || !['beranda', 'riwayat', 'kurir', 'admin'].includes(page)) return;
+  const request = { seq };
+  refreshing = request;
   try {
+    if (page === 'beranda') {
+      const orders = await api('/api/orders/active', { signal: AbortSignal.timeout(7000) });
+      if (seq === navSeq) paintHomeActiveOrders(orders);
+      return;
+    }
     const next = await api('/api/state');
     if (seq !== navSeq) return;
     const detailId = dialog.open ? dialog.querySelector('[data-order-detail]')?.dataset.orderDetail : null;
     const previousDetail = detailId && state?.orders.find(order => order.id === detailId);
     state = next;
-    if (portal.role === 'kurir') driverLocation.reconcile(next.orders);
     if (detailId) {
       const currentDetail = next.orders.find(order => order.id === detailId);
       if (!currentDetail) dialog.close();
@@ -1410,7 +1649,9 @@ async function refresh(force = false) {
     if (force || (JSON.stringify(next) !== paintedState && (focus === main || !main.contains(focus)))) {
       paintList();
     }
-  } finally { refreshing = false; }
+  } finally {
+    if (refreshing === request) refreshing = undefined;
+  }
 }
 
 async function navigate(initialOrder) {
@@ -1418,6 +1659,8 @@ async function navigate(initialOrder) {
   clearInterval(chatRefresh);
   stopOrderTracking?.();
   stopOrderTracking = undefined;
+  stopDriverTracking?.();
+  stopDriverTracking = undefined;
   locationRequests.from = locationRequests.to = null;
   quoteSeq++;
   const [target, requestedOrder] = location.hash.slice(1).split('/');
@@ -1457,6 +1700,7 @@ async function navigate(initialOrder) {
   if (trackingPages.includes(destination)) return show(() => trackOrder(destination === 'perjalanan', orderId, initialOrder?.id === orderId ? initialOrder : null), false);
   if (destination === 'akun') return show(renderAccount);
   if (destination === 'pesan' || destination === 'ride') return show(renderBooking);
+  if (destination === 'food') return show(() => { main.innerHTML = `<h1 class="page-heading">${pages.food[1]}</h1>`; });
   if (destination === 'beranda') return show(renderHome);
   if (customer && state) {
     show(() => paintList(true));
@@ -1493,12 +1737,32 @@ try {
   document.addEventListener('keydown', unlockChatAudio, true);
   [config, user] = await Promise.all([api('/api/config'), api('/api/me')]);
   addEventListener('hashchange', navigate);
-  if (portal.role === 'kurir') addEventListener('pagehide', driverLocation.pagehide);
+  if (portal.role === 'kurir') {
+    addEventListener('pagehide', deliveryLocations.pagehide);
+    addEventListener('pagehide', rideDriverLocation.pagehide);
+  }
+  if (portal.role === 'pemesan') addEventListener('pagehide', passengerLocation.pagehide);
+  if (portal.role !== 'admin') {
+    const location = portal.role === 'pemesan' ? passengerLocation : rideDriverLocation;
+    navigator.permissions?.query({ name: 'geolocation' }).then(permission => {
+      permission.addEventListener('change', () => {
+        if (permission.state !== 'granted' || !user || signingOut) return;
+        location.retryAutomatic();
+        if (portal.role === 'kurir') deliveryLocations.retryAutomatic();
+      });
+    }).catch(() => {});
+  }
   await navigate();
+  void refreshAutomaticLocation();
   setInterval(() => { void refresh().catch(() => {}); }, 4000);
+  setInterval(() => { void refreshAutomaticLocation(); }, 4000);
   setInterval(() => { void refreshInbox(); }, 3000);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void refreshInbox(true);
+    if (document.visibilityState === 'visible') {
+      void refreshInbox(true);
+      void refreshAutomaticLocation();
+      if (page === 'beranda') void refresh().catch(() => {});
+    }
   });
 } catch (error) {
   main.innerHTML = '<h1>NerapakYou</h1><p>Aplikasi belum dapat dibuka. Muat ulang halaman untuk mencoba kembali.</p>';
