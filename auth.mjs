@@ -6,7 +6,11 @@ const derive = promisify(scrypt);
 const sessionAge = 8 * 60 * 60;
 const photoLimit = 2 * 1024 * 1024;
 const hashToken = token => createHash('sha256').update(token).digest('hex');
-const publicUser = ({ id, name, email, role, phone, online }) => ({ id, name, email, role, phone, online: Boolean(online) });
+const publicUser = ({ id, name, email, role, phone, online, username, restaurantId }) => ({
+  id, name, email, role, phone, online: Boolean(online),
+  ...(username ? { username } : {}),
+  ...(restaurantId ? { restaurantId } : {})
+});
 const courierFields = 'id, name, email, role, phone, online, plate_number AS plateNumber, motorcycle_type AS motorcycleType, photo IS NOT NULL AS hasPhoto';
 const publicCourier = row => ({
   ...publicUser(row), plateNumber: row.plateNumber, motorcycleType: row.motorcycleType, hasPhoto: Boolean(row.hasPhoto)
@@ -22,15 +26,16 @@ export function createAuth(db, fail) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const columns = new Set(db.prepare('PRAGMA table_info(users)').all().map(column => column.name));
-    for (const [column, type] of [['phone', 'TEXT'], ['plate_number', 'TEXT'], ['motorcycle_type', 'TEXT'], ['photo_type', 'TEXT'], ['photo', 'BLOB']]) {
+    for (const [column, type] of [['phone', 'TEXT'], ['plate_number', 'TEXT'], ['motorcycle_type', 'TEXT'], ['photo_type', 'TEXT'], ['photo', 'BLOB'], ['username', 'TEXT'], ['restaurant_id', 'TEXT']]) {
       if (!columns.has(column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
     }
-    db.exec('COMMIT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users(username) WHERE username IS NOT NULL; COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
-  const byEmail = db.prepare('SELECT id, name, email, role, password_hash, online, phone FROM users WHERE email = ?');
+  const byEmail = db.prepare('SELECT id, name, email, role, password_hash, online, phone, username, restaurant_id AS restaurantId FROM users WHERE email = ?');
+  const byUsername = db.prepare('SELECT id, name, email, role, password_hash, online, phone, username, restaurant_id AS restaurantId FROM users WHERE username = ?');
   const attempts = new Map();
 
   function limit(req, endpoint, identity = req.socket.remoteAddress) {
@@ -41,6 +46,13 @@ export function createAuth(db, fail) {
     if (attempt.count >= (endpoint === 'login' ? 15 : 8)) fail(429, 'Terlalu banyak percobaan. Tunggu satu menit.');
     attempt.count++;
     attempts.set(key, attempt);
+  }
+  function usernameOf(value) {
+    const username = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (!/^[a-z0-9._-]{3,40}$/.test(username)) {
+      fail(400, 'Username harus berisi 3–40 karakter (huruf, angka, titik, _, atau -).');
+    }
+    return username;
   }
   function emailOf(value) {
     const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -143,7 +155,7 @@ export function createAuth(db, fail) {
   function current(req, portal) {
     const tokenHash = requestToken(req, portal);
     if (!tokenHash) return null;
-    const user = db.prepare(`SELECT users.id, name, email, role, phone, online FROM sessions
+    const user = db.prepare(`SELECT users.id, name, email, role, phone, online, username, restaurant_id AS restaurantId FROM sessions
       JOIN users ON users.id = sessions.user_id WHERE token_hash = ? AND expires > ? AND role = ?`)
       .get(tokenHash, Date.now(), portal.role);
     return user ? { user: publicUser(user), tokenHash } : null;
@@ -191,15 +203,55 @@ export function createAuth(db, fail) {
       if (!courier) fail(404, 'Akun kurir tidak ditemukan.');
       return publicUser(courier);
     },
+    async prepareRestoCredentials(input, requirePassword = true) {
+      const username = usernameOf(input.username);
+      const hasPassword = typeof input.password === 'string' && input.password.length > 0;
+      if (requirePassword && !hasPassword) newPasswordOf('');
+      const passwordHash = hasPassword ? await encodePassword(newPasswordOf(input.password)) : null;
+      if (byUsername.get(username)) fail(409, 'Username resto sudah digunakan.');
+      return { username, passwordHash };
+    },
+    insertRestoAccount({ username, passwordHash }, name, restaurantId) {
+      const email = `${username}@resto.nerapakyou.local`;
+      if (byEmail.get(email) || byUsername.get(username)) fail(409, 'Username resto sudah digunakan.');
+      const id = randomUUID();
+      db.prepare(`INSERT INTO users (id, name, email, role, password_hash, username, restaurant_id)
+        VALUES (?, ?, ?, 'resto', ?, ?, ?)`).run(id, name, email, passwordHash, username, restaurantId);
+      return username;
+    },
+    async preparePasswordHash(password) {
+      return encodePassword(newPasswordOf(password));
+    },
+    updateRestoAccount(restaurantId, name, passwordHash = null) {
+      db.prepare(`UPDATE users SET name = ? WHERE restaurant_id = ? AND role = 'resto'`).run(name, restaurantId);
+      if (passwordHash) {
+        db.prepare(`UPDATE users SET password_hash = ? WHERE restaurant_id = ? AND role = 'resto'`).run(passwordHash, restaurantId);
+        db.prepare(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE restaurant_id = ? AND role = 'resto')`).run(restaurantId);
+      }
+    },
+    deleteRestoAccount(restaurantId) {
+      db.prepare(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE restaurant_id = ? AND role = 'resto')`).run(restaurantId);
+      db.prepare(`DELETE FROM users WHERE restaurant_id = ? AND role = 'resto'`).run(restaurantId);
+    },
     register(req, res, portal, input) {
       limit(req, 'register');
       return add(input, 'pemesan').then(user => start(req, res, portal, user));
     },
     async login(req, res, portal, input) {
       limit(req, 'login');
-      const email = emailOf(input.email);
       const password = input.password;
       if (typeof password !== 'string' || password.length > passwordPolicy.existingMaxLength) fail(400, 'Kata sandi tidak valid.');
+      if (portal.role === 'resto') {
+        const username = usernameOf(input.username);
+        const user = byUsername.get(username);
+        const matches = await passwordMatches(password, user?.password_hash);
+        const latest = byUsername.get(username);
+        if (!matches || latest?.role !== 'resto' || latest.id !== user?.id || latest.password_hash !== user.password_hash) {
+          fail(401, 'Username atau kata sandi salah untuk portal ini.');
+        }
+        return start(req, res, portal, latest);
+      }
+      const email = emailOf(input.email);
       const user = byEmail.get(email);
       const matches = await passwordMatches(password, user?.password_hash);
       const latest = byEmail.get(email);

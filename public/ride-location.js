@@ -2,7 +2,7 @@ export function createOrderLocation(api, onChange, { customer = false } = {}) {
   let sharing;
   let notice;
   let automaticOrder;
-  const path = record => `/api/${record.ride ? 'rides' : 'deliveries'}/${record.orderId}/location`;
+  const path = record => `/api/${record.service === 'ride' ? 'rides' : record.service === 'food' ? 'foods' : 'deliveries'}/${record.orderId}/location`;
   const request = (record, action, data = {}) => ({
     data: { action, assignment: record.assignment, shareId: record.id, ...data }, signal: AbortSignal.timeout(7000)
   });
@@ -80,7 +80,7 @@ export function createOrderLocation(api, onChange, { customer = false } = {}) {
       return;
     }
     if (sharing) void stop();
-    sharing = { orderId: order.id, ride: order.service === 'ride', assignment: order.rideAssignment, id: crypto.randomUUID() };
+    sharing = { orderId: order.id, service: order.service || 'delivery', assignment: order.rideAssignment, id: crypto.randomUUID() };
     message(sharing, 'Mencari posisi GPS…');
     sample(sharing);
   }

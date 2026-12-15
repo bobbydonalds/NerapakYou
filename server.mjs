@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
 import { createCustomerPush } from './customer-push.mjs';
+import { createFood } from './food.mjs';
 import { createLiveRideRoutes } from './live-ride-route.mjs';
 import { passwordPolicy, portals } from './public/portals.js';
 
@@ -83,6 +84,7 @@ try {
   throw error;
 }
 const customerPush = createCustomerPush(db, fail);
+const food = createFood(db, fail, { field, coordinates, auth });
 const getSettings = () => db.prepare('SELECT base, per_km, minimum FROM settings WHERE id = 1').get();
 const now = () => new Date().toISOString();
 function readOrder(row) {
@@ -174,7 +176,9 @@ function visible(order, role, ownerId, chatExpiresAt = null) {
   }
   if (role === 'kurir' && order.status === 'waiting') {
     const { id, status, total, meters, mode, createdAt } = data;
-    const service = order.service === 'ride' ? { service: 'ride', item: 'NerapakRide' } : { item: 'Pengiriman barang' };
+    const service = order.service === 'ride' ? { service: 'ride', item: 'NerapakRide' }
+      : order.service === 'food' ? { service: 'food', item: 'NerapakFood' }
+      : { item: 'Pengiriman barang' };
     return { id, status, total, meters, mode, createdAt, ...service, events: [] };
   }
   return data;
@@ -191,7 +195,7 @@ function activeRideLocation(order) {
     distanceMeters: Math.round(distance(location, destination)) };
 }
 
-function updateOrderLocation(id, ride, user, input) {
+function updateOrderLocation(id, serviceType, user, input) {
   const { action, assignment, shareId } = input;
   if (!['start', 'update', 'stop'].includes(action) || typeof shareId !== 'string' || !/^[a-f0-9-]{36}$/.test(shareId)) {
     fail(400, 'Sesi berbagi lokasi tidak valid.');
@@ -203,7 +207,9 @@ function updateOrderLocation(id, ride, user, input) {
       ? db.prepare('SELECT * FROM orders WHERE id = ? AND owner_id = ?').get(id, user.id)
       : db.prepare('SELECT * FROM orders WHERE id = ? AND courier_id = ? AND owner_id IS NOT NULL').get(id, user.id);
     const order = row && readOrder(row);
-    if (!order || (order.service === 'ride') !== ride) fail(404, 'Pesanan tidak ditemukan.');
+    const orderService = order?.service || 'delivery';
+    if (!order || orderService !== serviceType) fail(404, 'Pesanan tidak ditemukan.');
+    const ride = serviceType === 'ride';
     const allowed = customer ? ride && order.status === 'delivering' && row.courier_id
       : rideLocationStatuses.has(order.status) && (!ride || order.status === 'assigned') && order.rideAssignment && assignment === order.rideAssignment;
     if (!allowed) {
@@ -335,13 +341,14 @@ function transition(order, user, input, row) {
   const { action } = input;
   const previous = order.status;
   const ride = order.service === 'ride';
-  const mustReturn = !ride && ['delivering', 'issue'].includes(previous);
+  const isFood = order.service === 'food';
+  const mustReturn = !ride && !isFood && ['delivering', 'issue'].includes(previous);
   const rules = {
     accept: ['kurir', 'waiting', 'assigned', ride ? 'Pengemudi menerima pesanan' : 'Kurir menerima pesanan'],
     assign: ['admin', 'waiting', 'assigned', ride ? 'Admin menugaskan pengemudi' : 'Admin menugaskan kurir'],
     release: ['admin', 'assigned', 'waiting', 'Pesanan dikembalikan ke antrean'],
-    pickup: ['kurir', 'assigned', 'delivering', ride ? 'Penumpang dijemput dan perjalanan dimulai' : 'Barang dijemput dan tunai diterima'],
-    complete: ['kurir', 'delivering', 'finished', ride ? 'Perjalanan selesai dan tunai diterima' : 'Barang diserahkan'],
+    pickup: ['kurir', 'assigned', 'delivering', ride ? 'Penumpang dijemput dan perjalanan dimulai' : isFood ? 'Pesanan makanan diambil dari resto' : 'Barang dijemput dan tunai diterima'],
+    complete: ['kurir', 'delivering', 'finished', ride ? 'Perjalanan selesai dan tunai diterima' : isFood ? 'Makanan diserahkan dan tunai diterima' : 'Barang diserahkan'],
     issue: ['kurir', 'delivering', 'issue', ride ? 'Pengemudi melaporkan kendala' : 'Kurir melaporkan kendala'],
     retry: ['admin', 'issue', 'delivering', ride ? 'Admin melanjutkan perjalanan' : 'Admin meminta percobaan ulang'],
     return: ['admin', 'issue', 'returning', 'Admin meminta pengembalian barang'],
@@ -349,12 +356,12 @@ function transition(order, user, input, row) {
     cancel: ['pemesan', 'waiting', 'cancelled', 'Pemesan membatalkan pesanan'],
     courierCancel: ['kurir', ['assigned', 'delivering', 'issue'], mustReturn ? 'returning' : 'cancelled',
       mustReturn ? 'Kurir membatalkan pengiriman dan akan mengembalikan barang ke pengirim' : ride ? 'Pengemudi membatalkan pesanan' : 'Kurir membatalkan pesanan'],
-    adminCancel: ['admin', ride ? ['waiting', 'assigned', 'issue'] : 'waiting', 'Admin membatalkan pesanan']
+    adminCancel: ['admin', (ride || isFood) ? ['waiting', 'assigned', 'issue'] : 'waiting', 'Admin membatalkan pesanan']
   };
   const rule = Object.hasOwn(rules, action) && rules[action];
   if (!rule || role !== rule[0]) fail(403, 'Tindakan tidak tersedia untuk peran ini.');
   if (action === 'complete' && previous === 'finished') return;
-  if (ride && ['return', 'returned'].includes(action)) fail(409, 'Pengembalian barang tidak berlaku untuk NerapakRide.');
+  if ((ride || isFood) && ['return', 'returned'].includes(action)) fail(409, `Pengembalian barang tidak berlaku untuk ${ride ? 'NerapakRide' : 'NerapakFood'}.`);
   const allowedStatuses = Array.isArray(rule[1]) ? rule[1] : [rule[1]];
   if (!allowedStatuses.includes(previous)) {
     if (action === 'cancel' && messagingStatuses.has(previous)) fail(409, 'Pesanan sudah diterima. Minta pembatalan lewat chat.');
@@ -375,11 +382,12 @@ function transition(order, user, input, row) {
     delete order.rideAssignment;
   }
   if (action === 'pickup' && ride && input.boarded !== true) fail(400, 'Konfirmasi bahwa penumpang sudah naik.');
-  if (action === 'pickup' && !ride) {
+  if (action === 'pickup' && isFood && input.pickedUp !== true) fail(400, 'Konfirmasi bahwa pesanan makanan sudah diambil dari resto.');
+  if (action === 'pickup' && !ride && !isFood) {
     if (input.cash !== true) fail(400, 'Konfirmasi penerimaan uang tunai terlebih dahulu.');
     order.paidAt = now();
   }
-  if (action === 'complete' && ride) order.paidAt ??= now();
+  if (action === 'complete' && (ride || isFood)) order.paidAt ??= now();
   let reason = '';
   if (action === 'issue') {
     reason = field(input.reason, 'Alasan kendala', 300);
@@ -458,19 +466,20 @@ async function api(req, res, url, path, portal) {
     return send(res, { id, status, service, ...(role === 'kurir' ? { rideAssignment } : {}) });
   }
   if (method === 'GET' && path === '/api/deliveries/location-session' && role === 'kurir') {
-    const orders = db.prepare(`SELECT id, status, 'delivery' AS service, json_extract(data, '$.rideAssignment') AS rideAssignment
+    const orders = db.prepare(`SELECT id, status, COALESCE(json_extract(data, '$.service'), 'delivery') AS service, json_extract(data, '$.rideAssignment') AS rideAssignment
       FROM orders WHERE courier_id = ? AND owner_id IS NOT NULL AND status IN ('assigned', 'delivering')
-      AND COALESCE(json_extract(data, '$.service'), 'delivery') = 'delivery' ORDER BY rowid DESC`).all(user.id);
+      AND COALESCE(json_extract(data, '$.service'), 'delivery') IN ('delivery', 'food') ORDER BY rowid DESC`).all(user.id);
     return send(res, orders);
   }
-  const trackingPath = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})(\/photo)?$/.exec(path);
+  const trackingPath = /^\/api\/(rides|deliveries|foods)\/(NY-[A-F0-9]{8})(\/photo)?$/.exec(path);
   if (method === 'GET' && trackingPath && (role === 'pemesan' || role === 'kurir' && !trackingPath[3])) {
     const [, service, id, photo] = trackingPath;
+    const expectedService = { rides: 'ride', deliveries: 'delivery', foods: 'food' }[service];
     const row = role === 'pemesan'
       ? db.prepare('SELECT * FROM orders WHERE id = ? AND owner_id = ?').get(id, user.id)
       : db.prepare('SELECT * FROM orders WHERE id = ? AND courier_id = ? AND owner_id IS NOT NULL').get(id, user.id);
     const order = row && readOrder(row);
-    if (!order || (order.service === 'ride') !== (service === 'rides')) fail(404, 'Pesanan tidak ditemukan.');
+    if (!order || (order.service || 'delivery') !== expectedService) fail(404, 'Pesanan tidak ditemukan.');
     const activeDriver = messagingStatuses.has(order.status) ? row.courier_id : null;
     if (photo) {
       if (!activeDriver) fail(404, 'Foto pengemudi tidak tersedia.');
@@ -485,11 +494,12 @@ async function api(req, res, url, path, portal) {
     return send(res, { ...visible(order, role, row.owner_id, row.chat_expires_at), driver: activeDriver ? auth.trackingDriver(activeDriver) : null,
       driverLocation, liveRoute, ...(service === 'rides' ? { passengerLocation } : {}) });
   }
-  const orderLocation = /^\/api\/(rides|deliveries)\/(NY-[A-F0-9]{8})\/location$/.exec(path);
+  const orderLocation = /^\/api\/(rides|deliveries|foods)\/(NY-[A-F0-9]{8})\/location$/.exec(path);
   if (method === 'POST' && orderLocation && (role === 'kurir' || role === 'pemesan' && orderLocation[1] === 'rides')) {
     const input = await body(req);
     if (auth.current(req, portal)?.tokenHash !== tokenHash) fail(401, 'Silakan masuk untuk melanjutkan.');
-    updateOrderLocation(orderLocation[2], orderLocation[1] === 'rides', user, input);
+    const serviceType = { rides: 'ride', deliveries: 'delivery', foods: 'food' }[orderLocation[1]];
+    updateOrderLocation(orderLocation[2], serviceType, user, input);
     return send(res, {});
   }
   if (method === 'POST' && path === '/api/profile' && role === 'pemesan') {
@@ -502,6 +512,16 @@ async function api(req, res, url, path, portal) {
     return send(res, orders);
   }
   if (method === 'GET' && path === '/api/state') {
+    if (role === 'resto') {
+      const restaurant = food.getRestaurant(user.restaurantId);
+      const rows = db.prepare(`SELECT * FROM orders WHERE json_extract(data, '$.service') = 'food'
+        AND json_extract(data, '$.restaurant.id') = ? ORDER BY rowid DESC`).all(user.restaurantId);
+      const orders = rows.map(row => {
+        const { rideAssignment, from, to, recipient, ...order } = readOrder(row);
+        return { ...order, destinationName: to?.name || null, recipientName: recipient?.name || null, chatAvailable: false };
+      });
+      return send(res, { settings: { open: restaurant.open }, restaurant, couriers: [], orders });
+    }
     const rows = role === 'admin' ? db.prepare('SELECT * FROM orders ORDER BY rowid DESC').all()
       : role === 'pemesan' ? db.prepare('SELECT * FROM orders WHERE owner_id = ? ORDER BY rowid DESC').all(user.id)
       : db.prepare("SELECT * FROM orders WHERE courier_id = ? OR (status = 'waiting' AND owner_id IS NOT NULL) ORDER BY rowid DESC").all(user.id);
@@ -522,14 +542,58 @@ async function api(req, res, url, path, portal) {
     const { phone } = await body(req);
     return send(res, auth.updateCourierPhone(courierPhone[1], phone));
   }
-  if (method === 'GET' && path === '/api/search' && role === 'pemesan') {
+  if (['pemesan', 'admin', 'resto'].includes(role)) {
+    if (method === 'GET' && path === '/api/food/catalog' && role !== 'resto') return send(res, food.catalog(url.searchParams.get('q') || ''));
+    const restoDetail = /^\/api\/food\/restaurants\/(RS-[A-F0-9]{8})$/.exec(path);
+    if (method === 'GET' && restoDetail) {
+      if (role === 'resto' && restoDetail[1] !== user.restaurantId) fail(404, 'Resto tidak ditemukan.');
+      return send(res, food.getRestaurant(restoDetail[1]));
+    }
+    const bannerImage = /^\/api\/food\/banners\/(BN-[A-F0-9]{8})\/image$/.exec(path);
+    if (method === 'GET' && bannerImage && role !== 'resto') return sendPhoto(res, food.getBannerImage(bannerImage[1]));
+    const restoImage = /^\/api\/food\/restaurants\/(RS-[A-F0-9]{8})\/image$/.exec(path);
+    if (method === 'GET' && restoImage) return sendPhoto(res, food.getRestaurantImage(restoImage[1]));
+    const menuImage = /^\/api\/food\/menus\/(MN-[A-F0-9]{8})\/image$/.exec(path);
+    if (method === 'GET' && menuImage) return sendPhoto(res, food.getMenuImage(menuImage[1]));
+  }
+  const mediaBodyLimit = 3 * 1024 * 1024;
+  if (role === 'admin') {
+    if (method === 'GET' && path === '/api/food/banners') return send(res, food.listBanners(false));
+    if (method === 'POST' && path === '/api/food/banners') return send(res, food.addBanner(await body(req, mediaBodyLimit)), 201);
+    const bannerPath = /^\/api\/food\/banners\/(BN-[A-F0-9]{8})$/.exec(path);
+    if (method === 'POST' && bannerPath) return send(res, food.updateBanner(bannerPath[1], await body(req, mediaBodyLimit)));
+    const bannerDelete = /^\/api\/food\/banners\/(BN-[A-F0-9]{8})\/delete$/.exec(path);
+    if (method === 'POST' && bannerDelete) { await body(req); food.deleteBanner(bannerDelete[1]); return send(res, {}); }
+    if (method === 'GET' && path === '/api/food/restaurants') return send(res, food.listRestaurants(true));
+    if (method === 'POST' && path === '/api/food/restaurants') return send(res, await food.addRestaurant(await body(req, mediaBodyLimit)), 201);
+    const restoPath = /^\/api\/food\/restaurants\/(RS-[A-F0-9]{8})$/.exec(path);
+    if (method === 'POST' && restoPath) return send(res, await food.updateRestaurant(restoPath[1], await body(req, mediaBodyLimit)));
+    const restoDelete = /^\/api\/food\/restaurants\/(RS-[A-F0-9]{8})\/delete$/.exec(path);
+    if (method === 'POST' && restoDelete) { await body(req); food.deleteRestaurant(restoDelete[1]); return send(res, {}); }
+  }
+  if (role === 'resto') {
+    if (method === 'GET' && path === '/api/food/my-restaurant') return send(res, food.getRestaurant(user.restaurantId));
+    if (method === 'POST' && path === '/api/food/my-restaurant') {
+      const { password: _ignored, ...restoInput } = await body(req, mediaBodyLimit);
+      return send(res, await food.updateRestaurant(user.restaurantId, restoInput));
+    }
+    if (method === 'POST' && path === '/api/food/my-restaurant/open') {
+      return send(res, food.setRestaurantOpen(user.restaurantId, (await body(req)).open));
+    }
+    if (method === 'POST' && path === '/api/food/menus') return send(res, food.addMenu(user.restaurantId, await body(req, mediaBodyLimit)), 201);
+    const menuPath = /^\/api\/food\/menus\/(MN-[A-F0-9]{8})$/.exec(path);
+    if (method === 'POST' && menuPath) return send(res, food.updateMenu(menuPath[1], await body(req, mediaBodyLimit), user.restaurantId));
+    const menuDelete = /^\/api\/food\/menus\/(MN-[A-F0-9]{8})\/delete$/.exec(path);
+    if (method === 'POST' && menuDelete) { await body(req); food.deleteMenu(menuDelete[1], user.restaurantId); return send(res, {}); }
+  }
+  if (method === 'GET' && path === '/api/search' && ['pemesan', 'admin', 'resto'].includes(role)) {
     const q = field(url.searchParams.get('q'), 'Pencarian', 160);
     if (q.length < 3) return send(res, []);
     if (!key) return send(res, places.filter(place => `${place.name} ${place.address}`.toLowerCase().includes(q.toLowerCase())));
     const result = await geo('geocode/autocomplete', { text: q, filter: 'countrycode:id', lang: 'id', limit: '6' });
     return send(res, (result.features ?? []).map(({ properties: p }) => ({ name: p.address_line1 || p.formatted, address: p.address_line2 || '', lat: p.lat, lon: p.lon })));
   }
-  if (method === 'POST' && path === '/api/reverse-geocode' && role === 'pemesan') {
+  if (method === 'POST' && path === '/api/reverse-geocode' && ['pemesan', 'admin', 'resto'].includes(role)) {
     const { lat, lon } = coordinates(await body(req));
     if (!key) return send(res, null);
     const result = await geo('geocode/reverse', { lat, lon, lang: 'id', limit: 1 });
@@ -543,7 +607,7 @@ async function api(req, res, url, path, portal) {
   if (method === 'POST' && path === '/api/quote' && role === 'pemesan') {
     const input = await body(req);
     const { service = 'delivery' } = input;
-    if (!['delivery', 'ride'].includes(service)) fail(400, 'Layanan tidak tersedia.');
+    if (!['delivery', 'ride', 'food'].includes(service)) fail(400, 'Layanan tidak tersedia.');
     const from = point(input.from);
     const to = point(input.to);
     const route = await estimate(from, to);
@@ -561,13 +625,33 @@ async function api(req, res, url, path, portal) {
     const quote = quotes.get(input.quoteId);
     if (!quote || quote.tokenHash !== tokenHash || quote.expires <= Date.now()) fail(409, 'Estimasi kedaluwarsa. Hitung tarif kembali.');
     if (service !== quote.service) fail(409, 'Estimasi tidak sesuai layanan. Hitung tarif kembali.');
-    const details = service === 'ride'
-      ? { service, item: 'NerapakRide', passenger: contact(input.passenger, 'penumpang') }
-      : { item: field(input.item, 'Jenis barang', 80), sender: contact(input.sender, 'pengirim'), recipient: contact(input.recipient, 'penerima') };
+    let details;
+    let total = quote.total;
+    if (service === 'ride') {
+      details = { service, item: 'NerapakRide', passenger: contact(input.passenger, 'penumpang') };
+    } else if (service === 'food') {
+      const prepared = food.prepareOrder(input.restaurantId, input.items);
+      if (Math.abs(quote.from.lat - prepared.restaurant.lat) > 1e-6 || Math.abs(quote.from.lon - prepared.restaurant.lon) > 1e-6) {
+        fail(409, 'Lokasi resto berubah. Hitung ongkir kembali.');
+      }
+      const deliveryFee = quote.total;
+      total = deliveryFee + prepared.subtotal;
+      details = {
+        service: 'food',
+        item: prepared.item,
+        restaurant: prepared.restaurant,
+        items: prepared.items,
+        foodSubtotal: prepared.subtotal,
+        deliveryFee,
+        recipient: contact(input.recipient, 'penerima')
+      };
+    } else {
+      details = { item: field(input.item, 'Jenis barang', 80), sender: contact(input.sender, 'pengirim'), recipient: contact(input.recipient, 'penerima') };
+    }
     const id = `NY-${randomUUID().split('-')[0].toUpperCase()}`;
     const order = {
       id, status: 'waiting', from: quote.from, to: quote.to, meters: quote.meters, geometry: quote.geometry,
-      mode: quote.mode, total: quote.total, ...details,
+      mode: quote.mode, total, ...details,
       pickupNote: field(input.pickupNote, 'Catatan alamat jemput', 250, false),
       destinationNote: field(input.destinationNote, 'Catatan alamat tujuan', 250, false),
       note: field(input.note, 'Catatan', 300, false),
@@ -608,7 +692,7 @@ async function api(req, res, url, path, portal) {
   fail(404, 'Halaman atau tindakan tidak ditemukan.');
 }
 
-const assets = { '/app.js': ['app.js', 'text/javascript'], '/portals.js': ['portals.js', 'text/javascript'], '/map.js': ['map.js', 'text/javascript'],
+const assets = { '/app.js': ['app.js', 'text/javascript'], '/food.js': ['food.js', 'text/javascript'], '/portals.js': ['portals.js', 'text/javascript'], '/map.js': ['map.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'], '/delivery-hero.png': ['delivery-hero.png', 'image/png'],
   '/customer-push.js': ['customer-push.js', 'text/javascript'], '/sw.js': ['sw.js', 'text/javascript'],
   '/ride-location.js': ['ride-location.js', 'text/javascript'],

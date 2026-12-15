@@ -1,4 +1,5 @@
 import { createMap } from './map.js';
+import { createFoodUI } from './food.js';
 import { passwordPolicy, portals } from './portals.js';
 import { createPushSettings } from './customer-push.js';
 import { createDeliveryLocations, createOrderLocation } from './ride-location.js';
@@ -42,6 +43,7 @@ const icons = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   chat: '<path d="M20 11.5a6.5 6.5 0 0 1-6.5 6.5H7l-4 3v-9.5A6.5 6.5 0 0 1 9.5 5h4a6.5 6.5 0 0 1 6.5 6.5Z"/><path d="M8 11.5h7"/>',
   home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/>',
   logout: '<path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m-1-8h12m-4-4 4 4-4 4"/>',
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>'
 };
@@ -53,16 +55,22 @@ const pages = {
   pengiriman: ['pemesan', 'Pengiriman NerapakSend', 'box'],
   pesan: ['pemesan', 'NerapakSend', 'plus'],
   food: ['pemesan', 'NerapakFood', 'food'],
+  makanan: ['pemesan', 'Pesanan NerapakFood', 'food'],
   chat: ['pemesan', 'Chat', 'chat'],
   riwayat: ['pemesan', 'Pesanan saya', 'list'],
   akun: ['pemesan', 'Akun', 'user'],
   kurir: ['kurir', 'Dasbor kurir', 'bike'],
+  restoMenu: ['resto', 'Kelola Menu', 'food'],
+  restoOrders: ['resto', 'Pesanan Masuk', 'list'],
+  restoProfile: ['resto', 'Profil Resto', 'user'],
   admin: ['admin', 'Manajemen pesanan', 'grid'],
+  resto: ['admin', 'Mitra Resto', 'food'],
+  promo: ['admin', 'Banner Promo', 'image'],
   tarif: ['admin', 'Pengaturan tarif', 'sliders'],
   mitra: ['admin', 'Akun kurir', 'user']
 };
-const landing = { pemesan: 'beranda', kurir: 'kurir', admin: 'admin' };
-const roleLabels = { pemesan: 'Pemesan', kurir: 'Kurir', admin: 'Admin' };
+const landing = { pemesan: 'beranda', kurir: 'kurir', admin: 'admin', resto: 'restoMenu' };
+const roleLabels = { pemesan: 'Pemesan', kurir: 'Kurir', admin: 'Admin', resto: 'Pengelola Resto' };
 const loginPages = {
   pemesan: {
     title: 'Masuk ke NerapakYou',
@@ -84,15 +92,25 @@ const loginPages = {
     story: 'Kelola operasional<br>pengiriman.',
     detail: 'Pantau pesanan, penugasan kurir, dan tarif NerapakYou.',
     symbol: 'grid'
+  },
+  resto: {
+    title: 'Masuk sebagai pengelola resto',
+    help: 'Gunakan username dan kata sandi resto dari admin NerapakYou.',
+    story: 'Kelola menu.<br>Terima pesanan.',
+    detail: 'Atur daftar menu, harga, ketersediaan, dan pantau pesanan masuk NerapakFood.',
+    symbol: 'food'
   }
 };
 const status = { waiting: 'Menunggu kurir', assigned: 'Kurir menuju penjemputan', delivering: 'Dalam pengantaran', finished: 'Selesai', issue: 'Terkendala', returning: 'Dalam pengembalian', returned: 'Dikembalikan', cancelled: 'Dibatalkan' };
 const rideStatus = { waiting: 'Menunggu pengemudi', assigned: 'Pengemudi menuju penjemputan', delivering: 'Dalam perjalanan' };
-const orderStatus = order => (order.service === 'ride' ? rideStatus[order.status] : null) ?? status[order.status];
+const foodStatus = { waiting: 'Menunggu kurir', assigned: 'Kurir menuju resto', delivering: 'Pesanan sedang diantar' };
+const orderStatus = order => (order.service === 'ride' ? rideStatus[order.status] : order.service === 'food' ? foodStatus[order.status] : null) ?? status[order.status];
 const finalStates = ['finished', 'returned', 'cancelled'];
-const trackingPages = ['perjalanan', 'pengiriman'];
-const trackingHash = order => `#${order.service === 'ride' ? 'perjalanan' : 'pengiriman'}/${order.id}`;
-const trackingEndpoint = (ride, id) => `/api/${ride ? 'rides' : 'deliveries'}/${id}`;
+const trackingPages = ['perjalanan', 'pengiriman', 'makanan'];
+const trackingHash = order => `#${order.service === 'ride' ? 'perjalanan' : order.service === 'food' ? 'makanan' : 'pengiriman'}/${order.id}`;
+const trackingEndpoint = (service, id) => `/api/${service === 'ride' ? 'rides' : service === 'food' ? 'foods' : 'deliveries'}/${id}`;
+const serviceLabel = service => service === 'ride' ? pages.ride[1] : service === 'food' ? pages.food[1] : pages.pesan[1];
+const serviceIcon = service => service === 'ride' ? 'motorcycle' : service === 'food' ? 'food' : 'box';
 let user;
 const emptyDraft = { from: null, to: null, pickupNote: '', destinationNote: '', senderName: null, senderPhone: null, recipientName: '', recipientPhone: '', passengerName: null, passengerPhone: null, item: '', note: '' };
 const drafts = { delivery: { ...emptyDraft }, ride: { ...emptyDraft } };
@@ -124,17 +142,24 @@ const pushSettings = createPushSettings(api, paintCustomerPush);
 const deliveryLocations = createDeliveryLocations(api, paintAutomaticLocation);
 const rideDriverLocation = createOrderLocation(api, paintAutomaticLocation);
 const passengerLocation = createOrderLocation(api, paintAutomaticLocation, { customer: true });
+const foodUI = createFoodUI({
+  api, getConfig: () => config, getUser: () => user, main, dialog, notify, createMap, icon, esc, rupiah, km,
+  openOrderTracking, getState: () => state, transitionView, passwordPolicy
+});
 let checkingAutomaticLocation = false;
 let signingOut = false;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-let customerAnimation;
+let viewAnimation;
 
-function transitionCustomer(update, animate = true) {
-  customerAnimation?.cancel();
+function transitionView(update, animate = true) {
+  viewAnimation?.cancel();
+  main.classList.remove('view-enter');
   update();
-  if (!animate || portal.role !== 'pemesan' || reduceMotion.matches || document.visibilityState !== 'visible') return;
-  customerAnimation = main.animate?.([
-    { opacity: 0.62, transform: 'translateY(7px)' },
+  if (!animate || reduceMotion.matches || document.visibilityState !== 'visible') return;
+  void main.offsetWidth;
+  main.classList.add('view-enter');
+  viewAnimation = main.animate?.([
+    { opacity: 0.72, transform: 'translateY(6px)' },
     { opacity: 1, transform: 'translateY(0)' }
   ], { duration: 220, easing: 'cubic-bezier(.2,.65,.3,1)' });
 }
@@ -153,6 +178,7 @@ async function api(path, { data, authentication = true, signal } = {}) {
 }
 
 function clearUser(explicitLogout = false) {
+  foodUI.cleanup();
   if (portal.role === 'pemesan') {
     pushSettings.reset(explicitLogout);
     void passengerLocation.stop(false);
@@ -193,9 +219,15 @@ async function signOut(button) {
 function notify(message, error = false) {
   toast.hidden = false;
   toast.classList.toggle('error', error);
+  toast.classList.remove('is-visible');
+  void toast.offsetWidth;
+  toast.classList.add('is-visible');
   toast.textContent = message;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 4900);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+    toast.classList.remove('is-visible');
+  }, 4900);
 }
 
 function sizeCustomerChat() {
@@ -224,9 +256,10 @@ function shell() {
   const initials = esc(user.name.split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase());
   const brand = `<a href="${role === 'pemesan' ? '#beranda' : portal.path}" class="brand"><span class="brand-icon">${icon('box', 24)}</span><span>Nerapak<span>You</span></span></a>`;
   if (role === 'pemesan') {
+    const firstName = esc(user.name.split(/\s+/)[0]);
     sidebar.innerHTML = '';
     topbar.innerHTML = `<div class="customer-top">${brand}
-      <a class="avatar customer-avatar" href="#akun" aria-label="Akun ${esc(user.name)}">${initials}</a></div>
+      <div class="customer-user"><span class="customer-greeting">Halo, ${firstName}</span><a class="avatar customer-avatar" href="#akun" aria-label="Akun ${esc(user.name)}">${initials}</a></div></div>
       <div class="customer-bottom">
         ${page === 'beranda' ? `<section class="home-order-carousel" aria-label="Pesanan aktif" hidden>
           <div class="home-order-track" data-home-orders></div>
@@ -315,7 +348,9 @@ function renderAuth(register = false) {
     <div><h2>${copy.story}</h2><p>${copy.detail}</p></div>${role === 'admin' ? `<span class="admin-login-mark">${icon('grid', 96)}</span>` : '<img src="/delivery-hero.png" alt="" width="390" height="390">'}</section>
     <section class="auth-panel"><h1>${title}</h1><p>${register ? 'Lengkapi data untuk mulai mengirim barang.' : copy.help}</p>
     <form id="account-access">${register ? '<label class="field"><span>Nama</span><input name="name" autocomplete="name" maxlength="100" required></label>' : ''}
-    <label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+    ${role === 'resto'
+      ? '<label class="field"><span>Username</span><input name="username" autocomplete="username" maxlength="40" required></label>'
+      : '<label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" maxlength="254" required></label>'}
     ${register ? mobileField : ''}
     <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? `${newPasswordLimits} aria-describedby="register-password-hint"` : existingPasswordLimit} required></label>
     ${register ? `<p id="register-password-hint" class="password-hint">${passwordHint}</p>` : ''}
@@ -325,7 +360,7 @@ function renderAuth(register = false) {
       : `<button class="primary wide auth-switch auth-register" type="button">Daftar sebagai pemesan ${icon('arrow', 17)}</button>` : ''}</section></div>`;
   const form = main.querySelector('form');
   if (canRegister) main.querySelector('.auth-switch').onclick = () => {
-    transitionCustomer(() => {
+    transitionView(() => {
       if (!form.isConnected) return;
       renderAuth(!register);
       main.focus({ preventScroll: true });
@@ -349,8 +384,7 @@ function renderAuth(register = false) {
 }
 
 function renderHome() {
-  const firstName = esc(user.name.split(/\s+/)[0]);
-  main.innerHTML = `<section class="customer-hero"><div><p>Halo, ${firstName}</p><h1>Kirim barang<br>lebih mudah.</h1><p class="hero-copy">Pilih tujuan, cek ongkir, dan bayar tunai saat kurir menjemput.</p><a href="#pesan" class="hero-button">Kirim sekarang ${icon('arrow', 17)}</a></div>
+  main.innerHTML = `<section class="customer-hero"><div><h1>Kirim barang<br>lebih mudah.</h1><p class="hero-copy">Pilih tujuan, cek ongkir, dan bayar tunai saat kurir menjemput.</p><a href="#pesan" class="hero-button">Kirim sekarang ${icon('arrow', 17)}</a></div>
     <img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high"></section>
     <nav class="customer-services" aria-label="Layanan NerapakYou">
       <a href="#ride" class="shortcut"><span class="shortcut-icon mint">${icon(pages.ride[2], 25)}</span><strong>${pages.ride[1]}</strong></a>
@@ -440,13 +474,10 @@ function paintHomeActiveOrders(orders) {
   carousel.hidden = !orders.length;
   carousel.classList.toggle('has-order-pager', orders.length > 1);
   document.body.classList.toggle('has-home-active-order', orders.length > 0);
-  track.innerHTML = orders.map(order => {
-    const ride = order.service === 'ride';
-    return `<a class="home-active-order" href="${esc(trackingHash(order))}" data-order-id="${esc(order.id)}" draggable="false">
-      <span class="home-active-icon">${icon(ride ? pages.ride[2] : 'box', 20)}</span>
-      <span class="home-active-copy"><small>${ride ? pages.ride[1] : pages.pesan[1]} · ${esc(order.id)}</small>
-        <strong>${esc(orderStatus(order))}</strong></span>${icon('right', 18)}</a>`;
-  }).join('');
+  track.innerHTML = orders.map(order => `<a class="home-active-order" href="${esc(trackingHash(order))}" data-order-id="${esc(order.id)}" draggable="false">
+      <span class="home-active-icon">${icon(serviceIcon(order.service), 20)}</span>
+      <span class="home-active-copy"><small>${serviceLabel(order.service)} · ${esc(order.id)}</small>
+        <strong>${esc(orderStatus(order))}</strong></span>${icon('right', 18)}</a>`).join('');
   const index = orders.findIndex(order => order.id === visibleOrder);
   track.scrollLeft = (index >= 0 ? index : Math.max(0, Math.min(previousIndex, orders.length - 1))) * track.clientWidth;
   const focusIndex = orders.findIndex(order => order.id === focusedOrder);
@@ -496,7 +527,7 @@ function renderAccount(editing = false, focusEdit = false) {
   paintCustomerPush();
   if (!editing) {
     const edit = main.querySelector('#edit-profile');
-    edit.onclick = () => { transitionCustomer(() => renderAccount(true)); };
+    edit.onclick = () => { transitionView(() => renderAccount(true)); };
     if (focusEdit) edit.focus();
     main.querySelector('[data-change-password]').onclick = openPasswordDialog;
     main.querySelector('#logout').onclick = event => signOut(event.currentTarget);
@@ -508,7 +539,7 @@ function renderAccount(editing = false, focusEdit = false) {
   form.elements.email.value = profile.email;
   form.elements.phone.value = profile.phone ?? '';
   form.elements.name.focus();
-  cancel.onclick = () => { transitionCustomer(() => renderAccount(false, true)); };
+  cancel.onclick = () => { transitionView(() => renderAccount(false, true)); };
   form.onsubmit = async event => {
     event.preventDefault();
     const button = form.querySelector('[type="submit"]');
@@ -521,7 +552,7 @@ function renderAccount(editing = false, focusEdit = false) {
       user = updated;
       shell();
       if (page === 'akun' && form.isConnected) {
-        transitionCustomer(() => renderAccount(false, true));
+        transitionView(() => renderAccount(false, true));
       }
       if (page === 'pesan') {
         const booking = main.querySelector('#booking');
@@ -695,8 +726,8 @@ function openOrderTracking(order, button) {
   ], { duration: 440, easing: 'cubic-bezier(.2,.75,.25,1)' });
 }
 
-const trackingHeader = (ride, fixed = false) => `<header class="ride-header${fixed ? ' ride-header-fixed' : ''}"><a href="#beranda" aria-label="Kembali ke beranda">${icon('back', 21)}</a>
-  <strong>${ride ? pages.ride[1] : pages.pesan[1]}</strong></header>`;
+const trackingHeader = (service, fixed = false) => `<header class="ride-header${fixed ? ' ride-header-fixed' : ''}"><a href="#beranda" aria-label="Kembali ke beranda">${icon('back', 21)}</a>
+  <strong>${serviceLabel(service)}</strong></header>`;
 
 function rideStops(order) {
   return `<ol class="ride-stops"><li><span class="loc-marker from">A</span><div><small>Titik jemput</small><strong>${esc(order.from.name)}</strong></div></li>
@@ -739,7 +770,7 @@ function paintAutomaticLocation() {
 
 async function refreshAutomaticLocation() {
   const account = user;
-  if (!account || account.role === 'admin' || signingOut || checkingAutomaticLocation) return;
+  if (!account || !['pemesan', 'kurir'].includes(account.role) || signingOut || checkingAutomaticLocation) return;
   checkingAutomaticLocation = true;
   async function sync(service, location) {
     try {
@@ -753,19 +784,21 @@ async function refreshAutomaticLocation() {
   } finally { checkingAutomaticLocation = false; }
 }
 
-function paintTracking(ride, order, message = '', initialView) {
+function paintTracking(service, order, message = '', initialView) {
   map?.destroy();
   map = null;
+  const ride = service === 'ride';
+  const isFood = service === 'food';
   const operator = ride ? 'pengemudi' : 'kurir';
-  const payment = ride ? 'Tunai di tujuan' : 'Tunai saat dijemput';
+  const payment = ride || isFood ? 'Tunai saat tiba' : 'Tunai saat dijemput';
   const details = '<button type="button" class="ride-cancel" data-tracking-details>Detail pesanan</button>';
   if (!order || order.status === 'waiting') {
-    main.innerHTML = `<section class="ride-screen ride-search${ride ? '' : ' send-search'}">${trackingHeader(ride)}
+    main.innerHTML = `<section class="ride-screen ride-search${ride ? '' : isFood ? ' food-search' : ' send-search'}">${trackingHeader(service)}
       <div class="ride-search-content">
-        <div class="ride-animation" aria-hidden="true"><div class="ride-art"><span class="ride-rider">${icon(ride ? 'rider' : 'box', 94)}</span></div>
+        <div class="ride-animation" aria-hidden="true"><div class="ride-art"><span class="ride-rider">${icon(ride ? 'rider' : isFood ? 'food' : 'box', 94)}</span></div>
           <span class="ride-clock">${icon('spinningClock', 30)}</span></div>
         <h1>${order ? `Mencari ${operator}` : message ? 'Pesanan tidak tersedia' : 'Memuat pesanan'}</h1>
-        <p>${order ? `Pesananmu sedang menunggu ${operator}.` : esc(message)}</p>
+        <p>${order ? (isFood ? 'Pesanan makananmu sedang menunggu kurir.' : `Pesananmu sedang menunggu ${operator}.`) : esc(message)}</p>
         <p class="ride-connection" data-ride-connection role="status" hidden></p>
       </div>
       ${order ? `<footer class="ride-search-footer">${rideStops(order)}
@@ -779,16 +812,16 @@ function paintTracking(ride, order, message = '', initialView) {
     const finished = order.status === 'finished';
     const telephone = driver?.phone?.replace(/[^+\d]/g, '');
     main.innerHTML = `<section class="ride-screen ride-accepted">
-      ${activeTracking ? trackingHeader(ride, true) : ''}
-      ${finished ? trackingFarewell() : `<div class="ride-map-stage ride-map-square"><div id="ride-route-map" class="map"></div>${activeTracking ? '' : trackingHeader(ride)}
-        <div class="ride-map-label">${icon('route', 16)} <span data-live-ride-label>${activeTracking ? liveRouteLabel(order, null) : `Rute ${ride ? 'perjalanan' : 'pengiriman'}${order.mode === 'demo' ? ' · Demo' : ''}`}</span></div>
+      ${activeTracking ? trackingHeader(service, true) : ''}
+      ${finished ? trackingFarewell() : `<div class="ride-map-stage ride-map-square"><div id="ride-route-map" class="map"></div>${activeTracking ? '' : trackingHeader(service)}
+        <div class="ride-map-label">${icon('route', 16)} <span data-live-ride-label>${activeTracking ? liveRouteLabel(order, null) : `Rute ${ride ? 'perjalanan' : isFood ? 'pengantaran' : 'pengiriman'}${order.mode === 'demo' ? ' · Demo' : ''}`}</span></div>
         <button type="button" class="ride-map-recenter" data-recenter-ride aria-label="Ikuti lokasi GPS" hidden>${icon('locate', 20)}</button>
       </div>`}
       <section class="ride-sheet">
         ${finished ? '' : `<h1>${orderStatus(order)}</h1>`}
         <p class="ride-connection" data-ride-connection role="status" hidden></p>
         ${driver ? `<div class="ride-driver">
-          ${driver.hasPhoto ? `<img class="ride-driver-photo" src="${trackingEndpoint(ride, order.id)}/photo" alt="" width="54" height="54">` : `<span class="ride-driver-photo ride-driver-placeholder">${icon('user', 26)}</span>`}
+          ${driver.hasPhoto ? `<img class="ride-driver-photo" src="${trackingEndpoint(service, order.id)}/photo" alt="" width="54" height="54">` : `<span class="ride-driver-photo ride-driver-placeholder">${icon('user', 26)}</span>`}
           <div class="ride-driver-info"><strong>${esc(driver.name)}</strong>
             <span class="ride-driver-vehicle">${esc(driver.plateNumber || 'Plat belum diisi')} | ${esc(driver.motorcycleType || 'Jenis motor belum diisi')}</span></div>
         </div>
@@ -801,12 +834,15 @@ function paintTracking(ride, order, message = '', initialView) {
           <a class="primary" href="#chat/${order.id}">${icon('chat', 18)} Chat</a>
         </div>` : ''}
         ${driver && order.status !== 'returning' ? `<p class="cancellation-note">Jika perlu membatalkan, hubungi ${operator} lewat chat.</p>` : ''}
-        ${finished ? `<strong class="ride-finished-service">${ride ? pages.ride[1] : pages.pesan[1]}</strong>` : ''}
+        ${finished ? `<div class="ride-finished-top"><a class="secondary ride-finished-back" href="#beranda" aria-label="Kembali">${icon('back', 18)}</a><strong class="ride-finished-service">${serviceLabel(service)}</strong></div>
+          <h1 class="ride-finished-title">Pesanan Selesai</h1>
+          ${isFood ? '' : '<button type="button" class="ride-cancel ride-finished-details" data-tracking-details>Detail pesanan</button>'}` : ''}
+        ${foodUI.renderOrderItemsBlock(order)}
+        ${finished && isFood ? '<button type="button" class="ride-cancel ride-finished-details" data-tracking-details>Detail pesanan</button>' : ''}
         ${rideStops(order)}
-        <div class="ride-sheet-payment"><span>${order.paidAt ? 'Tunai lunas' : order.status === 'cancelled' ? 'Dibatalkan' : payment}</span><strong>${rupiah(order.total)}</strong></div>
+        <div class="ride-sheet-payment"><span>${order.paidAt ? esc(order.paymentMethod || 'Tunai') : order.status === 'cancelled' ? 'Dibatalkan' : payment}</span><strong>${rupiah(order.total)}</strong></div>
         ${order.cancelledByCourier ? `<p class="cancellation-note">Pesanan dibatalkan oleh ${operator}.${order.cancelReason ? ` ${esc(order.cancelReason)}` : ''}</p>` : ''}
-        ${details}
-        ${finished ? `<footer class="ride-finished-row"><a class="secondary" href="#beranda">${icon('back', 18)} Kembali</a><h1>${ride ? 'Perjalanan Selesai' : 'Pengiriman Selesai'}</h1></footer>` : ''}
+        ${finished ? '' : details}
       </section>
     </section>`;
     if (!finished) {
@@ -821,7 +857,8 @@ function paintTracking(ride, order, message = '', initialView) {
   if (orderDetails) orderDetails.onclick = () => renderDetails(order);
 }
 
-function trackOrder(ride, id, initialOrder) {
+function trackOrder(service, id, initialOrder) {
+  const ride = service === 'ride';
   let current = initialOrder && { ...initialOrder, driver: null };
   const operator = ride ? 'pengemudi' : 'kurir';
   const operatorName = ride ? 'Pengemudi' : 'Kurir';
@@ -836,7 +873,7 @@ function trackOrder(ride, id, initialOrder) {
     clearTimeout(timer);
     clearTimeout(positionExpiry);
   };
-  paintTracking(ride, current);
+  paintTracking(service, current);
   function renderPosition(next, route, resetMap = false) {
     const recenter = main.querySelector('[data-recenter-ride]');
     const title = main.querySelector('[data-ride-distance]');
@@ -867,7 +904,7 @@ function trackOrder(ride, id, initialOrder) {
   }
   async function update() {
     try {
-      const { driverLocation: driver, passengerLocation: passenger, liveRoute, ...order } = await api(trackingEndpoint(ride, id), { signal: AbortSignal.timeout(7000) });
+      const { driverLocation: driver, passengerLocation: passenger, liveRoute, ...order } = await api(trackingEndpoint(service, id), { signal: AbortSignal.timeout(7000) });
       if (stopped) return;
       const nextLocation = ride && order.status === 'delivering' ? passenger : driver;
       const changed = JSON.stringify(order) !== JSON.stringify(current);
@@ -875,7 +912,7 @@ function trackOrder(ride, id, initialOrder) {
         const statusChanged = current && current.status !== order.status;
         const initialView = current?.status === 'assigned' && order.status === 'delivering' ? map?.view : undefined;
         current = order;
-        paintTracking(ride, current, '', initialView);
+        paintTracking(service, current, '', initialView);
         if (statusChanged && dialog.open) {
           if (dialog.querySelector('[data-order-detail]')?.dataset.orderDetail === order.id) renderDetails(order);
           else dialog.close();
@@ -897,7 +934,7 @@ function trackOrder(ride, id, initialOrder) {
       if (stopped) return;
       if (error.status === 404) {
         if (passengerLocation.orderId === id) void passengerLocation.stop(false);
-        paintTracking(ride, null, 'Buka Pesanan saya untuk melihat pesanan Anda.');
+        paintTracking(service, null, 'Buka Pesanan saya untuk melihat pesanan Anda.');
         stopOrderTracking();
         return;
       }
@@ -1043,6 +1080,7 @@ function updateQuotePanel(message = '') {
   const panel = document.querySelector('#quote');
   if (!panel) return;
   const ride = page === 'ride';
+  panel.classList.toggle('has-quote', Boolean(quote));
   panel.innerHTML = `<div class="quote-row"><span>${ride ? 'Jarak perjalanan' : 'Jarak pengiriman'}</span><strong>${quote ? km(quote.meters) : '—'}</strong></div>
     <div class="quote-row total"><span>${ride ? 'Total tarif' : 'Total ongkir'}</span><strong>${quote ? rupiah(quote.total) : '—'}</strong></div>
     ${message ? `<div class="quote-hint" aria-live="polite">${esc(message)}</div>` : !config.routing ? '<div class="quote-hint">Demo · estimasi jarak garis lurus</div>' : ''}`;
@@ -1081,8 +1119,8 @@ async function calculate({ fit = true } = {}) {
 function orderRows(orders) {
   if (!orders.length) return `<div class="empty"><span>${icon('box', 27)}</span><h3>Belum ada pesanan</h3><p>Pesanan yang sesuai akan muncul di sini.</p></div>`;
   return orders.map(order => `<button type="button" class="order-row" data-order="${order.id}">
-    <span class="order-icon">${icon(order.service === 'ride' ? 'motorcycle' : 'box', 21)}</span><span class="order-main"><strong>${order.service === 'ride' ? pages.ride[1] : pages.pesan[1]}</strong><small>${order.id} · ${order.from ? `${esc(order.from.name)} → ${esc(order.to.name)}` : km(order.meters)}</small></span>
-    <span class="badge ${order.status}">${orderStatus(order)}</span><span class="order-price">${rupiah(order.total)}<small>${order.paidAt ? 'Tunai lunas' : 'Belum dibayar'}</small></span>${icon('right', 17)}</button>`).join('');
+    <span class="order-icon">${icon(serviceIcon(order.service), 21)}</span><span class="order-main"><strong>${order.service === 'food' && page === 'restoOrders' ? esc(order.items?.map(i => `${i.quantity}× ${i.name}`).join(', ') || pages.food[1]) : serviceLabel(order.service)}</strong><small>${order.id} · ${order.from ? `${esc(order.from.name)} → ${esc(order.to.name)}` : order.destinationName ? `Tujuan: ${esc(order.destinationName)}` : km(order.meters)}</small></span>
+    <span class="badge ${order.status}">${orderStatus(order)}</span><span class="order-price">${rupiah(page === 'restoOrders' ? (order.foodSubtotal ?? order.total) : order.total)}<small>${order.paidAt ? 'Tunai lunas' : 'Belum dibayar'}</small></span>${icon('right', 17)}</button>`).join('');
 }
 
 function wireOrderRows() {
@@ -1094,7 +1132,7 @@ function wireOrderRows() {
   });
 }
 
-function paintList(first = false) {
+function paintList(first = false, animateRows = first) {
   paintedState = JSON.stringify(state);
   const { orders, settings } = state;
   const summary = (symbol, label, value) => `<article class="card stat"><span class="card-icon">${icon(symbol)}</span><div><p>${label}</p><strong>${value}</strong></div></article>`;
@@ -1114,12 +1152,18 @@ function paintList(first = false) {
     action = `<a class="secondary" href="#tarif">${icon('sliders', 18)} Pengaturan tarif</a>`;
     stats = summary('clock', 'Menunggu kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Pesanan aktif', orders.filter(o => !finalStates.includes(o.status)).length) + summary('cash', 'Tunai diterima', rupiah(orders.reduce((total, o) => total + (o.paidAt ? o.total : 0), 0)));
   }
+  if (page === 'restoOrders') {
+    title = 'Pesanan Masuk';
+    help = 'Pantau pesanan NerapakFood yang masuk untuk resto Anda.';
+    action = `<a class="secondary" href="#restoMenu">${icon('food', 18)} Kelola menu</a>`;
+    stats = summary('clock', 'Menunggu kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang diproses', orders.filter(o => ['assigned', 'delivering', 'issue'].includes(o.status)).length) + summary('cash', 'Subtotal selesai', rupiah(orders.filter(o => o.status === 'finished').reduce((total, o) => total + (o.foodSubtotal ?? 0), 0)));
+  }
   const filtered = orders.filter(o => listFilter === 'all' || (listFilter === 'active' && !finalStates.includes(o.status)) || (listFilter === 'done' && finalStates.includes(o.status)) || (listFilter === 'waiting' && o.status === 'waiting'));
   main.innerHTML = `${heading(title, help, action)}${stats ? `<div class="stats">${stats}</div>` : ''}
-    <section class="card orders-card"><div class="orders-head"><h2>Daftar pesanan</h2><label class="filter"><span>Status</span><select id="filter"><option value="all">Semua</option><option value="waiting">Antrean</option><option value="active">Aktif</option><option value="done">Riwayat</option></select></label></div><div>${orderRows(filtered)}</div></section>`;
+    <section class="card orders-card${animateRows ? ' list-enter' : ''}"><div class="orders-head"><h2>Daftar pesanan</h2><label class="filter"><span>Status</span><select id="filter"><option value="all">Semua</option><option value="waiting">Antrean</option><option value="active">Aktif</option><option value="done">Riwayat</option></select></label></div><div>${orderRows(filtered)}</div></section>`;
   const filter = document.querySelector('#filter');
   filter.value = listFilter;
-  filter.onchange = () => { listFilter = filter.value; paintList(); document.querySelector('#filter').focus(); };
+  filter.onchange = () => { listFilter = filter.value; paintList(false, true); document.querySelector('#filter').focus(); };
   wireOrderRows();
   const online = document.querySelector('#online');
   if (online) online.onclick = async () => {
@@ -1142,9 +1186,16 @@ function renderOrderStop(place, kind, note, navigation) {
 }
 
 function renderOrderDetails(order, ride) {
+  const isFood = order.service === 'food';
   const fields = ride ? [
     ['Nama penumpang', order.passenger?.name],
     ['Nomor ponsel penumpang', order.passenger?.phone]
+  ] : isFood ? [
+    ['Resto', order.restaurant?.name],
+    ['Telepon resto', order.restaurant?.phone],
+    ['Nama penerima', order.recipient?.name ?? order.recipientName],
+    ...(order.recipient?.phone ? [['Nomor penerima', order.recipient.phone]] : []),
+    ...(order.destinationName ? [['Tujuan antar', order.destinationName]] : [])
   ] : [
     ['Nama pengirim', order.sender?.name],
     ['Nomor pengirim', order.sender?.phone],
@@ -1153,7 +1204,7 @@ function renderOrderDetails(order, ride) {
     ['Jenis barang', order.item]
   ];
   fields.push(['Catatan', order.note]);
-  return `<dl class="detail-contacts">${fields.map(([label, value]) =>
+  return `${foodUI.renderOrderItemsBlock(order)}<dl class="detail-contacts">${fields.map(([label, value]) =>
     `<div><dt>${label}</dt><dd>${esc(String(value ?? '').trim() || '-')}</dd></div>`).join('')}</dl>`;
 }
 
@@ -1161,6 +1212,7 @@ function trackDriverOrder(order, root, initialView) {
   const label = dialog.querySelector('[data-driver-route-label]');
   const recenter = dialog.querySelector('[data-driver-recenter]');
   const ride = order.service === 'ride';
+  const service = order.service || 'delivery';
   const passengerPhase = ride && order.status === 'delivering';
   const driverMap = createMap(root, { tileKey: config.tileKey, driverMarker: icon(passengerPhase ? 'user' : 'motorcycle', 19), followDriver: true, initialView });
   recenter.onclick = driverMap.resumeFollowing;
@@ -1183,7 +1235,7 @@ function trackDriverOrder(order, root, initialView) {
     if (stopped) return;
     if (!root.isConnected || !dialog.open) return stopDriverTracking();
     try {
-      const tracking = await api(trackingEndpoint(ride, order.id), { signal: AbortSignal.timeout(7000) });
+      const tracking = await api(trackingEndpoint(service, order.id), { signal: AbortSignal.timeout(7000) });
       if (stopped || !root.isConnected || !dialog.open) return;
       if (tracking.status !== order.status) {
         paint(null, null);
@@ -1212,6 +1264,7 @@ function renderDetails(order) {
   stopDriverTracking = undefined;
   const role = pages[page][0];
   const ride = order.service === 'ride';
+  const isFood = order.service === 'food';
   const driverLabel = ride ? 'pengemudi' : 'kurir';
   const buttons = [];
   const { status: progress } = order;
@@ -1220,34 +1273,34 @@ function renderDetails(order) {
   if (role === 'pemesan' && progress === 'waiting') add('cancel', 'Batalkan pesanan');
   if (role === 'kurir') {
     if (progress === 'waiting' && state.settings.online) add('accept', 'Terima pesanan', true);
-    if (progress === 'assigned') add('pickup', ride ? 'Mulai perjalanan' : 'Konfirmasi penjemputan', true);
+    if (progress === 'assigned') add('pickup', ride ? 'Mulai perjalanan' : isFood ? 'Ambil pesanan dari resto' : 'Konfirmasi penjemputan', true);
     if (progress === 'delivering') { add('issue', 'Laporkan kendala'); add('complete', ride ? 'Selesaikan perjalanan' : 'Selesaikan pengantaran', true); }
     if (['assigned', 'delivering', 'issue'].includes(progress)) add('courierCancel', 'Batalkan pesanan');
     if (progress === 'returning') add('returned', 'Konfirmasi pengembalian', true);
   }
   if (role === 'admin') {
-    if (progress === 'waiting' || (ride && ['assigned', 'issue'].includes(progress))) add('adminCancel', 'Batalkan pesanan');
+    if (progress === 'waiting' || ((ride || isFood) && ['assigned', 'issue'].includes(progress))) add('adminCancel', 'Batalkan pesanan');
     if (progress === 'waiting' && state.couriers.some(courier => courier.online)) add('assign', `Tugaskan ${driverLabel}`, true);
     if (progress === 'assigned') add('release', 'Kembalikan ke antrean');
     if (progress === 'issue') {
-      if (!ride) add('return', 'Kembalikan barang');
+      if (!ride && !isFood) add('return', 'Kembalikan barang');
       add('retry', ride ? 'Lanjutkan perjalanan' : 'Coba antar kembali', true);
     }
   }
-  dialog.innerHTML = `<div class="dialog-heading" data-order-detail="${order.id}"><div><p>${order.id}</p><h2>${ride ? pages.ride[1] : pages.pesan[1]}</h2></div><button type="button" class="icon-button" id="close-dialog" aria-label="Tutup">${icon('close')}</button></div>
+  dialog.innerHTML = `<div class="dialog-heading" data-order-detail="${order.id}"><div><p>${order.id}</p><h2>${serviceLabel(order.service)}</h2></div><button type="button" class="icon-button" id="close-dialog" aria-label="Tutup">${icon('close')}</button></div>
     <div class="detail-meta"><span class="badge ${progress}">${orderStatus(order)}</span><strong>${rupiah(order.total)} · ${km(order.meters)}</strong></div>
     ${order.from ? `<div class="detail-route">
       ${renderOrderStop(order.from, 'from', order.pickupNote, role === 'kurir')}
       ${renderOrderStop(order.to, 'to', order.destinationNote, role === 'kurir')}
-    </div>${renderOrderDetails(order, ride)}` : '<p class="queue-privacy">Alamat dan kontak akan terlihat setelah pesanan ditugaskan kepada Anda.</p>'}
+    </div>${renderOrderDetails(order, ride)}` : role === 'resto' ? renderOrderDetails(order, ride) : '<p class="queue-privacy">Alamat dan kontak akan terlihat setelah pesanan ditugaskan kepada Anda.</p>'}
     ${showTracking ? `<div class="detail-live-ride"><p data-driver-route-label></p><div class="driver-map-stage"><div class="map" data-driver-live-map></div>
       <button type="button" class="ride-map-recenter" data-driver-recenter aria-label="Ikuti lokasi GPS" hidden>${icon('locate', 20)}</button></div>
       ${ride && progress === 'delivering' ? '<small>Posisi mengikuti GPS pemesan.</small>' : ''}</div>` : ''}
-    <div class="detail-facts"><div><span>Pembayaran</span><strong>${order.paidAt ? 'Tunai lunas' : ride ? 'Tunai saat tiba' : 'Tunai saat dijemput'}</strong></div>${order.courier ? `<div><span>${ride ? 'Pengemudi' : 'Kurir'}</span><strong>${esc(order.courier)}</strong></div>` : ''}${order.mode === 'demo' ? '<div><span>Jarak</span><strong>Estimasi garis lurus (demo)</strong></div>' : ''}</div>
+    <div class="detail-facts"><div><span>Pembayaran</span><strong>${order.paidAt ? 'Tunai lunas' : ride || isFood ? 'Tunai saat tiba' : 'Tunai saat dijemput'}</strong></div>${order.courier ? `<div><span>${ride ? 'Pengemudi' : 'Kurir'}</span><strong>${esc(order.courier)}</strong></div>` : ''}${order.mode === 'demo' ? '<div><span>Jarak</span><strong>Estimasi garis lurus (demo)</strong></div>' : ''}</div>
     ${showTracking && (!ride || progress === 'assigned') ? `<div class="driver-location-panel"><p data-auto-location-status="${order.id}" data-auto-location-service="${ride ? 'ride' : 'delivery'}" role="status"></p></div>` : ''}
     ${order.chatAvailable ? `<button type="button" class="secondary order-chat" id="open-chat">${icon('chat', 18)} Chat dengan ${role === 'kurir' ? 'pemesan' : driverLabel}</button>` : ''}
     ${role === 'pemesan' && order.chatAvailable && ['assigned', 'delivering', 'issue'].includes(progress) ? `<p class="cancellation-note">Jika perlu membatalkan, hubungi ${driverLabel} lewat chat.</p>` : ''}
-    ${role === 'kurir' && ride && progress === 'delivering' ? '<p class="queue-privacy">Selesaikan perjalanan setelah pembayaran tunai diterima.</p>' : ''}
+    ${role === 'kurir' && (ride || isFood) && progress === 'delivering' ? `<p class="queue-privacy">Selesaikan ${ride ? 'perjalanan' : 'pengantaran'} setelah pembayaran tunai diterima.</p>` : ''}
     ${buttons.length ? `<div class="dialog-actions">${buttons.join('')}</div>` : ''}`;
   if (!dialog.open) dialog.showModal();
   if (showTracking) paintAutomaticLocation();
@@ -1300,7 +1353,7 @@ function paintChatBadge() {
 }
 
 function unlockChatAudio(event) {
-  if (!event.isTrusted || portal.role === 'admin' || !window.AudioContext) return;
+  if (!event.isTrusted || !['pemesan', 'kurir'].includes(portal.role) || !window.AudioContext) return;
   try {
     chatAudio ??= new AudioContext();
     if (chatAudio.state !== 'running') void chatAudio.resume().catch(() => {});
@@ -1327,7 +1380,7 @@ function playChatNotification() {
 }
 
 async function refreshInbox(force = false) {
-  if (!user || user.role === 'admin' || (inboxPending && !force)) return;
+  if (!user || !['pemesan', 'kurir'].includes(user.role) || (inboxPending && !force)) return;
   const id = user.id;
   const version = ++inboxVersion;
   inboxPending = true;
@@ -1465,10 +1518,11 @@ function renderChat(thread, panel) {
       if (newest > (lastId ?? 0)) {
         const follow = lastId === null || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
         const added = thread.messages.filter(message => message.id > (lastId ?? 0));
+        const animateAdded = lastId !== null;
         lastIncomingId = added.findLast(message => message.senderId !== userId)?.id ?? lastIncomingId;
         log.insertAdjacentHTML('beforeend', added.map(message => {
           const own = message.senderId === userId;
-          return `<article class="chat-bubble${own ? ' own' : ''}"><p>${esc(message.text)}</p>
+          return `<article class="chat-bubble${own ? ' own' : ''}${animateAdded ? ' is-new' : ''}"><p>${esc(message.text)}</p>
             <small>${own ? 'Anda' : roleLabels[peer]} · ${date.format(new Date(message.createdAt))}</small></article>`;
         }).join(''));
         lastId = newest;
@@ -1524,13 +1578,16 @@ function renderChat(thread, panel) {
 
 function confirmAction(order, action, label, onUpdate) {
   const ride = order.service === 'ride';
+  const isFood = order.service === 'food';
   const driverLabel = ride ? 'pengemudi' : 'kurir';
   const cash = `Saya sudah menerima ${rupiah(order.total)} tunai`;
   const checkbox = (name, text) => `<label class="check-field"><input required name="${name}" type="checkbox"> ${text}</label>`;
   const fields = {
-    pickup: ride ? checkbox('boarded', 'Penumpang sudah naik dan perjalanan dimulai.') : checkbox('cash', `${cash} dan menjemput barang.`),
+    pickup: ride ? checkbox('boarded', 'Penumpang sudah naik dan perjalanan dimulai.')
+      : isFood ? checkbox('pickedUp', 'Pesanan makanan sudah diambil dari resto dan siap diantar.')
+      : checkbox('cash', `${cash} dan menjemput barang.`),
     issue: '<label class="field"><span>Alasan kendala</span><textarea name="reason" maxlength="300" required></textarea></label>',
-    courierCancel: `${!ride && ['delivering', 'issue'].includes(order.status) ? '<p>Setelah membatalkan pengiriman, kembalikan barang ke pengirim dan pilih Konfirmasi pengembalian.</p>' : ''}
+    courierCancel: `${!ride && !isFood && ['delivering', 'issue'].includes(order.status) ? '<p>Setelah membatalkan pengiriman, kembalikan barang ke pengirim dan pilih Konfirmasi pengembalian.</p>' : ''}
       <label class="field"><span>Alasan pembatalan (opsional)</span><textarea name="reason" maxlength="300"></textarea></label>`,
     assign: action === 'assign' ? `<label class="field"><span>${ride ? 'Pengemudi' : 'Kurir'} online</span><select required name="courierId"><option value="">Pilih ${driverLabel}</option>${state.couriers.filter(courier => courier.online).map(courier => `<option value="${courier.id}">${esc(courier.name)} · ${esc(courier.email)}</option>`).join('')}</select></label>` : ''
   };
@@ -1544,6 +1601,7 @@ function confirmAction(order, action, label, onUpdate) {
     const data = Object.fromEntries(new FormData(form));
     if (data.cash) data.cash = true;
     if (data.boarded) data.boarded = true;
+    if (data.pickedUp) data.pickedUp = true;
     try {
       const updated = await api('/api/orders/' + order.id, { data: { action, ...data } });
       if (user?.role === 'kurir') void refreshAutomaticLocation();
@@ -1705,7 +1763,7 @@ function renderTariff() {
 
 async function refresh(force = false) {
   const seq = navSeq;
-  if (!user || (!force && refreshing?.seq === seq) || !['beranda', 'riwayat', 'kurir', 'admin'].includes(page)) return;
+  if (!user || (!force && refreshing?.seq === seq) || !['beranda', 'riwayat', 'kurir', 'admin', 'restoOrders'].includes(page)) return;
   const request = { seq };
   refreshing = request;
   try {
@@ -1736,29 +1794,31 @@ async function refresh(force = false) {
 async function navigate(initialOrder) {
   const seq = ++navSeq;
   clearInterval(chatRefresh);
+  foodUI.cleanup();
   stopOrderTracking?.();
   stopOrderTracking = undefined;
   stopDriverTracking?.();
   stopDriverTracking = undefined;
   locationRequests.from = locationRequests.to = null;
   quoteSeq++;
-  const [target, requestedOrder] = location.hash.slice(1).split('/');
-  const orderId = /^NY-[A-F0-9]{8}$/.test(requestedOrder ?? '') ? requestedOrder : null;
+  const [target, requestedParam] = location.hash.slice(1).split('/');
+  const orderId = /^NY-[A-F0-9]{8}$/.test(requestedParam ?? '') ? requestedParam : null;
+  const restaurantId = /^RS-[A-F0-9]{8}$/.test(requestedParam ?? '') ? requestedParam : null;
   page = null;
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
   map?.destroy();
   map = null;
   if (!user) {
-    return transitionCustomer(() => { if (seq === navSeq) renderAuth(); });
+    return transitionView(() => { if (seq === navSeq) renderAuth(); });
   }
   const customer = user.role === 'pemesan';
   if (customer) void pushSettings.prepare(user.id);
-  const allowed = Object.hasOwn(pages, target) && (target === 'chat' ? user.role !== 'admin' : pages[target][0] === user.role) &&
+  const allowed = Object.hasOwn(pages, target) && (target === 'chat' ? ['pemesan', 'kurir'].includes(user.role) : pages[target][0] === user.role) &&
     (!trackingPages.includes(target) || orderId);
   const destination = allowed ? target : landing[user.role];
 
-  const show = (render, animate = true) => transitionCustomer(() => {
+  const show = (render, animate = true) => transitionView(() => {
     if (seq !== navSeq) return;
     const newView = page !== destination;
     page = destination;
@@ -1776,10 +1836,17 @@ async function navigate(initialOrder) {
   }, animate);
 
   if (destination === 'chat') return show(renderInbox);
-  if (trackingPages.includes(destination)) return show(() => trackOrder(destination === 'perjalanan', orderId, initialOrder?.id === orderId ? initialOrder : null), false);
+  if (trackingPages.includes(destination)) {
+    const trackingService = destination === 'perjalanan' ? 'ride' : destination === 'makanan' ? 'food' : 'delivery';
+    return show(() => trackOrder(trackingService, orderId, initialOrder?.id === orderId ? initialOrder : null), false);
+  }
   if (destination === 'akun') return show(renderAccount);
   if (destination === 'pesan' || destination === 'ride') return show(renderBooking);
-  if (destination === 'food') return show(() => { main.innerHTML = `<h1 class="page-heading">${pages.food[1]}</h1>`; });
+  if (destination === 'food') return show(() => void foodUI.renderCustomerFood(restaurantId));
+  if (destination === 'promo') return show(() => void foodUI.renderAdminBanners());
+  if (destination === 'resto') return show(() => void foodUI.renderAdminRestaurants());
+  if (destination === 'restoMenu') return show(() => void foodUI.renderRestoMenus());
+  if (destination === 'restoProfile') return show(() => void foodUI.renderRestoProfile());
   if (destination === 'beranda') return show(renderHome);
   if (customer && state) {
     show(() => paintList(true));
@@ -1823,7 +1890,7 @@ try {
     addEventListener('pagehide', rideDriverLocation.pagehide);
   }
   if (portal.role === 'pemesan') addEventListener('pagehide', passengerLocation.pagehide);
-  if (portal.role !== 'admin') {
+  if (['pemesan', 'kurir'].includes(portal.role)) {
     const location = portal.role === 'pemesan' ? passengerLocation : rideDriverLocation;
     navigator.permissions?.query({ name: 'geolocation' }).then(permission => {
       permission.addEventListener('change', () => {
