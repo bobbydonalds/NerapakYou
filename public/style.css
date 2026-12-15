@@ -342,8 +342,8 @@ dialog h3{font-size:13px}
 .admin-login-mark{position:absolute;right:8%;bottom:6%;width:155px;aspect-ratio:1;display:grid;place-items:center;border:1px solid #a2bdff66;border-radius:30%;background:#769bff24;color:#cad9ff;transform:rotate(-12deg)}
 
 /* Keep the same customer layout at phone and desktop widths. */
-  .customer-bottom{position:fixed;bottom:var(--customer-nav-offset);left:50%;width:min(100%,var(--customer-width));transform:translateX(-50%);z-index:5;display:grid;grid-auto-rows:1fr;background:#fff;box-shadow:0 -4px 16px #44306512}
-  .customer-nav{min-height:var(--customer-nav-height);gap:0;justify-content:stretch;padding-inline:env(safe-area-inset-left,0px) env(safe-area-inset-right,0px)}
+  .customer-bottom{position:fixed;bottom:0;padding-bottom:var(--customer-nav-offset);left:50%;width:min(100%,var(--customer-width));transform:translateX(-50%);z-index:5;display:grid;grid-auto-rows:1fr;background:#fff;box-shadow:0 -4px 16px #44306512}
+  .customer-nav{min-height:var(--customer-nav-height);gap:0;justify-content:stretch;border-bottom:0;padding-inline:env(safe-area-inset-left,0px) env(safe-area-inset-right,0px)}
   .customer-nav a{position:relative;display:grid;justify-items:center;flex:1;gap:3px;min-width:0;padding:8px 3px;font-size:11px;border-bottom:0;border-top:3px solid transparent}
   .customer-nav .chat-unread{right:calc(50% - 25px)}
   .customer-nav a[aria-current]{background:#f7f1ff}
@@ -730,7 +730,7 @@ dialog h3{font-size:13px}
 .coupon-services-field{margin-top:12px;display:grid;gap:6px;font-size:12px;font-weight:650;color:#413a54}
 .coupon-service-checks{display:flex;flex-wrap:wrap;gap:10px 14px}
 .coupon-used{color:var(--muted);font-size:11px;font-weight:500}
-.coupon-box{display:grid;gap:6px;margin-bottom:10px}
+.coupon-box{display:grid;gap:6px;margin:13px 0 2px}
 .coupon-input-row{display:flex;gap:8px;align-items:center}
 .coupon-input-row input{flex:1;min-width:0;border:1px solid #e9e6ef;border-radius:9px;background:#faf9fd;min-height:40px;padding:8px 11px;font-size:14px;text-transform:uppercase}
 .coupon-input-row button{min-height:40px;padding:0 14px;flex:none}
@@ -738,6 +738,15 @@ dialog h3{font-size:13px}
 .coupon-feedback.is-valid{color:#15803d;font-weight:650}
 .coupon-feedback.is-error{color:#ad2546}
 .coupon-discount-row strong{color:#15803d}
+.payment-method-picker{display:flex;gap:8px;margin:0}
+.payment-method-btn{flex:1;min-height:38px;padding:7px 12px;border:1px solid var(--line);border-radius:10px;background:#faf9fd;color:#3d3552;font-size:13px;font-weight:680}
+.payment-method-btn.active{background:#f0eaff;border-color:#7149d7;color:#5433be}
+.payment-methods-list{display:grid;gap:12px}
+.payment-method-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line)}
+.payment-method-row:first-child{border-top:0;padding-top:4px}
+.payment-method-row strong{display:block;font-size:14px}
+.payment-method-row p{font-size:12px;color:var(--muted);margin-top:3px;max-width:48ch}
+.payment-method-actions{display:flex;align-items:center;gap:10px;flex:none}
 .datatable-actions{display:flex;gap:6px;white-space:nowrap}
 .datatable-actions button{min-height:32px;padding:5px 10px;font-size:12px}
 .datatable-empty{text-align:center;color:var(--muted);padding:26px 16px}

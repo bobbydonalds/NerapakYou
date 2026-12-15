@@ -1455,17 +1455,22 @@ export function createFoodUI({
             </div>
           </section>
 
+          <section class="card">
+            <header class="card-title"><span class="card-icon">${icon('cash', 19)}</span><div><h2>Pilih Metode Pembayaran</h2></div></header>
+            <div class="payment-method-picker" id="food-payment-picker" role="radiogroup" aria-label="Pilih Metode Pembayaran"></div>
+          </section>
+
           <section class="card summary">
-            <div class="summary-head"><h2>Ringkasan pembayaran</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
+            <div class="summary-head"><h2>Ringkasan pembayaran</h2><span class="cash-pill" id="food-payment-pill">${icon('cash', 16)} Tunai</span></div>
             <div class="coupon-box">
               <div class="coupon-input-row">
-                <input id="food-coupon-code" type="text" placeholder="Kode kupon (opsional)" maxlength="32" autocomplete="off">
+                <input id="food-coupon-code" type="text" placeholder="Kode kupon" maxlength="32" autocomplete="off">
                 <button type="button" class="secondary" id="food-apply-coupon">Pakai</button>
               </div>
               <p class="coupon-feedback" id="food-coupon-status" hidden></p>
             </div>
             <div id="food-quote-summary"></div>
-            <div class="payment-note">${icon('cash', 17)} <span>Bayar tunai ke driver saat makanan tiba di tujuan.</span></div>
+            <div class="payment-note" id="food-payment-note">${icon('cash', 17)} <span>Bayar tunai ke driver saat makanan tiba di tujuan.</span></div>
             <button type="submit" id="food-submit-order" class="primary wide tracking-book-button" disabled>Pesan makanan ${icon('arrow', 18)}</button>
           </section>
         </form>
@@ -1489,7 +1494,37 @@ export function createFoodUI({
       const couponInput = main.querySelector('#food-coupon-code');
       const couponBtn = main.querySelector('#food-apply-coupon');
       const couponStatus = main.querySelector('#food-coupon-status');
+      const paymentPicker = main.querySelector('#food-payment-picker');
+      const paymentPill = main.querySelector('#food-payment-pill');
+      const paymentNoteEl = main.querySelector('#food-payment-note span');
+      let selectedPayment = (config.paymentMethods?.cash ?? true) ? 'cash' : 'qris';
       let appliedCoupon = null;
+
+      function paintFoodPaymentPicker() {
+        const methods = getConfig().paymentMethods || { cash: true, qris: true };
+        const options = [
+          ...(methods.cash ? [['cash', 'Tunai']] : []),
+          ...(methods.qris ? [['qris', 'QRIS']] : [])
+        ];
+        if (!options.some(([id]) => id === selectedPayment)) selectedPayment = options[0]?.[0] || 'cash';
+        paymentPicker.innerHTML = options.map(([id, label]) => `<button type="button" class="payment-method-btn${selectedPayment === id ? ' active' : ''}" role="radio" aria-checked="${selectedPayment === id}" data-pay-method="${id}">${label}</button>`).join('');
+        paymentPill.innerHTML = `${icon('cash', 16)} ${selectedPayment === 'qris' ? 'QRIS' : 'Tunai'}`;
+        paymentNoteEl.textContent = selectedPayment === 'qris'
+          ? 'Pembayaran menggunakan QRIS.'
+          : 'Bayar tunai ke driver saat makanan tiba di tujuan.';
+      }
+      paymentPicker.onclick = event => {
+        const btn = event.target.closest('[data-pay-method]');
+        if (!btn) return;
+        selectedPayment = btn.dataset.payMethod;
+        paintFoodPaymentPicker();
+      };
+      paintFoodPaymentPicker();
+      void api('/api/config', { authentication: false }).then(latest => {
+        if (!paymentPicker.isConnected) return;
+        Object.assign(config, latest);
+        paintFoodPaymentPicker();
+      }).catch(() => {});
 
       function paintFoodCoupon(message = '', isError = false) {
         couponStatus.hidden = !message;
@@ -1742,6 +1777,7 @@ export function createFoodUI({
               recipient: { name: recipientName, phone: recipientPhone },
               destinationNote,
               note: orderNote,
+              paymentMethod: selectedPayment,
               couponCode: appliedCoupon?.code || ''
             }
           });

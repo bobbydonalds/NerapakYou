@@ -30,12 +30,15 @@ const places = [
   { name: 'Terminal Kedamin', address: 'Putussibau Selatan, Kapuas Hulu', lat: 0.8406, lon: 112.9282 }
 ];
 db.exec(`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, base INTEGER, per_km INTEGER, minimum INTEGER, online INTEGER);
-INSERT OR IGNORE INTO settings VALUES (1, 5000, 2000, 10000, 1);
+INSERT OR IGNORE INTO settings (id, base, per_km, minimum, online) VALUES (1, 5000, 2000, 10000, 1);
 CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, status TEXT NOT NULL, data TEXT NOT NULL);
 PRAGMA busy_timeout = 5000;`);
 const auth = createAuth(db, fail);
 db.exec('BEGIN IMMEDIATE');
 try {
+  const settingCols = db.prepare('PRAGMA table_info(settings)').all().map(column => column.name);
+  if (!settingCols.includes('cash_enabled')) db.exec('ALTER TABLE settings ADD COLUMN cash_enabled INTEGER NOT NULL DEFAULT 1');
+  if (!settingCols.includes('qris_enabled')) db.exec('ALTER TABLE settings ADD COLUMN qris_enabled INTEGER NOT NULL DEFAULT 1');
   const columns = db.prepare('PRAGMA table_info(orders)').all().map(column => column.name);
   if (!columns.includes('owner_id')) db.exec('ALTER TABLE orders ADD COLUMN owner_id TEXT REFERENCES users(id)');
   if (!columns.includes('courier_id')) db.exec('ALTER TABLE orders ADD COLUMN courier_id TEXT REFERENCES users(id)');
@@ -88,6 +91,10 @@ const customerPush = createCustomerPush(db, fail);
 const coupons = createCoupons(db, fail, { field });
 const food = createFood(db, fail, { field, coordinates, auth });
 const getSettings = () => db.prepare('SELECT base, per_km, minimum FROM settings WHERE id = 1').get();
+const getPaymentMethods = () => {
+  const row = db.prepare('SELECT cash_enabled, qris_enabled FROM settings WHERE id = 1').get();
+  return { cash: Boolean(row?.cash_enabled ?? 1), qris: Boolean(row?.qris_enabled ?? 1) };
+};
 const now = () => new Date().toISOString();
 function readOrder(row) {
   const { pin, pinAttempts, ...order } = JSON.parse(row.data);
@@ -386,7 +393,7 @@ function transition(order, user, input, row) {
   if (action === 'pickup' && ride && input.boarded !== true) fail(400, 'Konfirmasi bahwa penumpang sudah naik.');
   if (action === 'pickup' && isFood && input.pickedUp !== true) fail(400, 'Konfirmasi bahwa pesanan makanan sudah diambil dari resto.');
   if (action === 'pickup' && !ride && !isFood) {
-    if (input.cash !== true) fail(400, 'Konfirmasi penerimaan uang tunai terlebih dahulu.');
+    if (order.paymentCode !== 'qris' && input.cash !== true) fail(400, 'Konfirmasi penerimaan uang tunai terlebih dahulu.');
     order.paidAt = now();
   }
   if (action === 'complete' && (ride || isFood)) order.paidAt ??= now();
@@ -412,7 +419,7 @@ function transition(order, user, input, row) {
 async function api(req, res, url, path, portal) {
   const method = req.method;
   if (method === 'POST' && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) fail(403, 'Asal permintaan tidak diizinkan.');
-  if (method === 'GET' && path === '/api/config') return send(res, { routing: Boolean(key), tileKey: process.env.GEOAPIFY_TILE_KEY || '', places });
+  if (method === 'GET' && path === '/api/config') return send(res, { routing: Boolean(key), tileKey: process.env.GEOAPIFY_TILE_KEY || '', places, paymentMethods: getPaymentMethods() });
   if (method === 'GET' && path === '/api/captcha') return send(res, auth.issueCaptcha());
   if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
     const registering = path === '/api/register';
@@ -586,6 +593,14 @@ async function api(req, res, url, path, portal) {
     if (method === 'POST' && couponPath) return send(res, coupons.update(couponPath[1], await body(req)));
     const couponDelete = /^\/api\/coupons\/(CP-[A-F0-9]{8})\/delete$/.exec(path);
     if (method === 'POST' && couponDelete) { await body(req); coupons.remove(couponDelete[1]); return send(res, {}); }
+    if (method === 'GET' && path === '/api/payment-methods') return send(res, getPaymentMethods());
+    if (method === 'POST' && path === '/api/payment-methods') {
+      const { cash, qris } = await body(req);
+      if (typeof cash !== 'boolean' || typeof qris !== 'boolean') fail(400, 'Pengaturan metode pembayaran tidak valid.');
+      if (!cash && !qris) fail(400, 'Minimal satu metode pembayaran harus aktif.');
+      db.prepare('UPDATE settings SET cash_enabled = ?, qris_enabled = ? WHERE id = 1').run(Number(cash), Number(qris));
+      return send(res, getPaymentMethods());
+    }
   }
   if (role === 'resto') {
     if (method === 'GET' && path === '/api/food/my-restaurant') return send(res, food.getRestaurant(user.restaurantId));
@@ -677,10 +692,14 @@ async function api(req, res, url, path, portal) {
     } else {
       details = { item: field(input.item, 'Jenis barang', 80), sender: contact(input.sender, 'pengirim'), recipient: contact(input.recipient, 'penerima') };
     }
+    const paymentCode = input.paymentMethod ?? 'cash';
+    if (!['cash', 'qris'].includes(paymentCode)) fail(400, 'Metode pembayaran tidak valid.');
+    if (!getPaymentMethods()[paymentCode]) fail(409, 'Metode pembayaran sedang tidak tersedia. Pilih metode lain.');
+    const paymentMethod = paymentCode === 'qris' ? 'QRIS' : 'Tunai';
     const id = `NY-${randomUUID().split('-')[0].toUpperCase()}`;
     const order = {
       id, status: 'waiting', from: quote.from, to: quote.to, meters: quote.meters, geometry: quote.geometry,
-      mode: quote.mode, total, ...details,
+      mode: quote.mode, total, paymentCode, paymentMethod, ...details,
       pickupNote: field(input.pickupNote, 'Catatan alamat jemput', 250, false),
       destinationNote: field(input.destinationNote, 'Catatan alamat tujuan', 250, false),
       note: field(input.note, 'Catatan', 300, false),

@@ -679,6 +679,29 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   await call('one', 'state', null, 401, { Cookie: oldCookie });
   await call('two', 'push/subscribe', subscription);
 
+  await t.test('admin can toggle QRIS payment method and disabled QRIS is blocked on checkout', async () => {
+    assert.deepEqual(await call('admin', 'payment-methods'), { cash: true, qris: true });
+    await call('two', 'payment-methods', null, 404);
+    await call('admin', 'payment-methods', { cash: false, qris: false }, 400);
+
+    const qrisQuote = await call('two', 'quote', { service: 'ride', from: places[0], to: places[1] });
+    const qrisOrder = await call('two', 'orders', {
+      service: 'ride', quoteId: qrisQuote.id, paymentMethod: 'qris',
+      passenger: { name: 'Penumpang QRIS', phone: '081234567890' }
+    }, 201);
+    assert.equal(qrisOrder.paymentMethod, 'QRIS');
+
+    assert.deepEqual(await call('admin', 'payment-methods', { cash: true, qris: false }), { cash: true, qris: false });
+    assert.deepEqual((await call('guest', 'config')).paymentMethods, { cash: true, qris: false });
+    const blockedQuote = await call('two', 'quote', { service: 'ride', from: places[0], to: places[1] });
+    await call('two', 'orders', {
+      service: 'ride', quoteId: blockedQuote.id, paymentMethod: 'qris',
+      passenger: { name: 'Penumpang QRIS', phone: '081234567890' }
+    }, 409);
+
+    assert.deepEqual(await call('admin', 'payment-methods', { cash: true, qris: true }), { cash: true, qris: true });
+  });
+
   await t.test('password changes validate the policy and revoke the account sessions in every portal', async () => {
     const request = async (currentPassword, newPassword, confirmPassword = newPassword) => ({
       currentPassword, newPassword, confirmPassword, ...(await solveCaptcha())

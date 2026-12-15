@@ -70,6 +70,7 @@ const pages = {
   resto: ['admin', 'Mitra Resto', 'food'],
   promo: ['admin', 'Banner Promo', 'image'],
   kupon: ['admin', 'Kupon', 'tag'],
+  pembayaran: ['admin', 'Metode Pembayaran', 'cash'],
   tarif: ['admin', 'Pengaturan Tarif', 'sliders'],
   mitra: ['admin', 'Driver', 'user'],
   pelanggan: ['admin', 'Customer', 'user']
@@ -481,25 +482,25 @@ function renderHome() {
   const slides = [
     {
       cls: 'customer-hero-ride',
-      title: 'Naik ojek<br>lebih cepat.',
-      copy: 'Pilih titik jemput dan tujuan, cek tarif sebelum berangkat, dan bayar tunai saat tiba.',
-      cta: 'Pesan ojek',
+      title: 'Pergi<br>kemana saja.',
+      copy: 'Pilih titik jemput dan tujuan, cek tarif sebelum berangkat.',
+      cta: 'Pesan Sekarang',
       href: '#ride',
       art: homeHeroArt.ride
     },
     {
       cls: 'customer-hero-food',
       title: 'Lapar? Pesan<br>makananmu.',
-      copy: 'Pilih mitra resto favorit, atur lokasi antar, dan bayar tunai saat driver tiba.',
-      cta: 'Pesan makan',
+      copy: 'Pilih resto favoritmu, atur lokasi antar, dan selamat makan!',
+      cta: 'Pesan Sekarang',
       href: '#food',
       art: homeHeroArt.food
     },
     {
       cls: 'customer-hero-send',
       title: 'Kirim barang<br>lebih mudah.',
-      copy: 'Pilih tujuan, cek ongkir, dan bayar tunai saat driver menjemput.',
-      cta: 'Kirim sekarang',
+      copy: 'Pilih tujuan, cek ongkir, dan kirimanmu berangkat!',
+      cta: 'Kirim Sekarang',
       href: '#pesan',
       art: '<img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high">'
     }
@@ -528,7 +529,7 @@ function renderHome() {
     heroTimer = setInterval(() => {
       if (!carousel.isConnected) { clearInterval(heroTimer); return; }
       showSlide(slideIndex + 1);
-    }, 3000);
+    }, 5000);
   }
   dots.forEach(dot => {
     dot.onclick = () => { showSlide(Number(dot.dataset.heroDot)); startAutoSlide(); };
@@ -777,19 +778,23 @@ function renderBooking() {
             ${input('note', 'Catatan (opsional)', 'Contoh: titip ke satpam', 'maxlength="300"')}
           </div>
         </section>`}
+        <section class="card">
+          ${cardTitle('cash', 'Pilih Metode Pembayaran')}
+          <div class="payment-method-picker" id="booking-payment-picker" role="radiogroup" aria-label="Pilih Metode Pembayaran"></div>
+        </section>
       </form>
       <div class="booking-overview">
         <section class="card summary">
-          <div class="summary-head"><h2>${ride ? 'Ringkasan tarif' : 'Ringkasan ongkir'}</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
+          <div class="summary-head"><h2>${ride ? 'Ringkasan tarif' : 'Ringkasan ongkir'}</h2><span class="cash-pill" id="booking-payment-pill">${icon('cash', 16)} Tunai</span></div>
           <div class="coupon-box">
             <div class="coupon-input-row">
-              <input id="booking-coupon-code" type="text" placeholder="Kode kupon (opsional)" maxlength="32" autocomplete="off">
+              <input id="booking-coupon-code" type="text" placeholder="Kode kupon" maxlength="32" autocomplete="off">
               <button type="button" class="secondary" id="booking-apply-coupon">Pakai</button>
             </div>
             <p class="coupon-feedback" id="booking-coupon-status" hidden></p>
           </div>
           <div id="quote"></div>
-          <div class="payment-note">${icon('cash', 17)} <span>${ride ? 'Bayar tunai ke driver saat tiba di tujuan.' : 'Bayar tunai ke driver saat barang dijemput.'}</span></div>
+          <div class="payment-note" id="booking-payment-note">${icon('cash', 17)} <span>${ride ? 'Bayar tunai ke driver saat tiba di tujuan.' : 'Bayar tunai ke driver saat barang dijemput.'}</span></div>
           <button type="submit" form="booking" id="create-order" class="primary wide tracking-book-button${ride ? ' ride-book-button' : ''}">${ride ? 'Pesan ojek' : 'Buat pesanan'} ${icon('arrow', 18)}</button>
         </section>
       </div>
@@ -808,6 +813,35 @@ function renderBooking() {
   });
   mapTarget = null;
   if (quote?.expires <= Date.now()) { quote = null; bookingCoupon = null; }
+  let selectedPayment = (config.paymentMethods?.cash ?? true) ? 'cash' : 'qris';
+  const paymentPicker = document.querySelector('#booking-payment-picker');
+  const paymentPill = document.querySelector('#booking-payment-pill');
+  const paymentNoteEl = document.querySelector('#booking-payment-note span');
+  function paintPaymentPicker() {
+    const methods = config.paymentMethods || { cash: true, qris: true };
+    const options = [
+      ...(methods.cash ? [['cash', 'Tunai']] : []),
+      ...(methods.qris ? [['qris', 'QRIS']] : [])
+    ];
+    if (!options.some(([id]) => id === selectedPayment)) selectedPayment = options[0]?.[0] || 'cash';
+    paymentPicker.innerHTML = options.map(([id, label]) => `<button type="button" class="payment-method-btn${selectedPayment === id ? ' active' : ''}" role="radio" aria-checked="${selectedPayment === id}" data-pay-method="${id}">${label}</button>`).join('');
+    paymentPill.innerHTML = `${icon('cash', 16)} ${selectedPayment === 'qris' ? 'QRIS' : 'Tunai'}`;
+    paymentNoteEl.textContent = selectedPayment === 'qris'
+      ? 'Pembayaran menggunakan QRIS.'
+      : ride ? 'Bayar tunai ke driver saat tiba di tujuan.' : 'Bayar tunai ke driver saat barang dijemput.';
+  }
+  paymentPicker.onclick = event => {
+    const btn = event.target.closest('[data-pay-method]');
+    if (!btn) return;
+    selectedPayment = btn.dataset.payMethod;
+    paintPaymentPicker();
+  };
+  paintPaymentPicker();
+  void api('/api/config', { authentication: false }).then(latest => {
+    if (!paymentPicker.isConnected) return;
+    config = latest;
+    paintPaymentPicker();
+  }).catch(() => {});
   map.update({ from: draft.from, to: draft.to }, quote, true);
   updateQuotePanel();
   if (!quote && draft.from && draft.to) void calculate();
@@ -899,7 +933,7 @@ function renderBooking() {
       sender: { name: senderName, phone: senderPhone }, recipient: { name: recipientName, phone: recipientPhone }, item, note
     };
     try {
-      const result = await api('/api/orders', { data: { quoteId: orderQuote.id, service, pickupNote, destinationNote, couponCode: bookingCoupon?.code || '', ...details } });
+      const result = await api('/api/orders', { data: { quoteId: orderQuote.id, service, pickupNote, destinationNote, paymentMethod: selectedPayment, couponCode: bookingCoupon?.code || '', ...details } });
       if (user?.id !== owner) return;
       if (quote === orderQuote) { quote = null; bookingCoupon = null; }
       if (form.isConnected || draft !== bookingDraft || (page !== 'pesan' && page !== 'ride')) Object.assign(bookingDraft, emptyDraft);
@@ -2263,6 +2297,49 @@ function openResetCustomerPasswordDialog(customer) {
   };
 }
 
+function renderPaymentMethods(initialMethods) {
+  let methods = { ...initialMethods };
+  function paint() {
+    const items = [
+      { key: 'cash', name: 'Tunai (Cash)', desc: 'Pembayaran tunai langsung kepada driver.' },
+      { key: 'qris', name: 'QRIS', desc: 'Pembayaran nontunai via QRIS. Nonaktifkan sementara jika layanan QRIS sedang gangguan.' }
+    ];
+    main.innerHTML = `${heading('Metode Pembayaran', 'Aktifkan atau nonaktifkan metode pembayaran yang tersedia untuk pemesan.')}
+      <section class="card tariff-card payment-methods-card">
+        ${cardTitle('cash', 'Daftar metode pembayaran')}
+        <div class="payment-methods-list">
+          ${items.map(item => `<div class="payment-method-row">
+            <div>
+              <strong>${item.name}</strong>
+              <p>${item.desc}</p>
+            </div>
+            <div class="payment-method-actions">
+              <span class="badge ${methods[item.key] ? 'finished' : ''}">${methods[item.key] ? 'Aktif' : 'Nonaktif'}</span>
+              <button type="button" class="secondary online" role="switch" aria-checked="${Boolean(methods[item.key])}" data-toggle-pay="${item.key}"><i></i> ${methods[item.key] ? 'Aktif' : 'Nonaktif'}</button>
+            </div>
+          </div>`).join('')}
+        </div>
+      </section>`;
+    main.querySelectorAll('[data-toggle-pay]').forEach(btn => {
+      btn.onclick = async () => {
+        const key = btn.dataset.togglePay;
+        const next = { ...methods, [key]: !methods[key] };
+        btn.disabled = true;
+        try {
+          methods = await api('/api/payment-methods', { data: next });
+          if (config) config.paymentMethods = methods;
+          paint();
+          notify(`Metode pembayaran ${key === 'qris' ? 'QRIS' : 'Tunai'} ${methods[key] ? 'diaktifkan' : 'dinonaktifkan'}.`);
+        } catch (error) {
+          notify(error.message, true);
+          btn.disabled = false;
+        }
+      };
+    });
+  }
+  paint();
+}
+
 function renderTariff() {
   const { settings } = state;
   const fields = [['base', 'Tarif dasar'], ['per_km', 'Tarif per kilometer'], ['minimum', 'Tarif minimum']];
@@ -2367,6 +2444,16 @@ async function navigate(initialOrder) {
   if (destination === 'food') return show(() => void foodUI.renderCustomerFood(restaurantId));
   if (destination === 'promo') return show(() => void foodUI.renderAdminBanners());
   if (destination === 'kupon') return show(() => void couponsUI.renderAdminCoupons());
+  if (destination === 'pembayaran') {
+    show(() => { main.innerHTML = '<p role="status">Memuat metode pembayaran…</p>'; }, false);
+    try {
+      const methods = await api('/api/payment-methods');
+      if (seq === navSeq) show(() => renderPaymentMethods(methods));
+    } catch (error) {
+      if (seq === navSeq) notify(error.message, true);
+    }
+    return;
+  }
   if (destination === 'resto') return show(() => void foodUI.renderAdminRestaurants());
   if (destination === 'pelanggan') {
     show(() => { main.innerHTML = '<p role="status">Memuat akun customer…</p>'; }, false);
