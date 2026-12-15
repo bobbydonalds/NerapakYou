@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createAuth } from './auth.mjs';
 import { createCustomerPush } from './customer-push.mjs';
+import { createCoupons } from './coupons.mjs';
 import { createFood } from './food.mjs';
 import { createLiveRideRoutes } from './live-ride-route.mjs';
 import { passwordPolicy, portals } from './public/portals.js';
@@ -21,12 +22,12 @@ const chatRetention = 3 * 24 * 60 * 60 * 1000;
 const rideLocationLifetime = 30_000;
 const rideLocationStatuses = new Set(['assigned', 'delivering']);
 const places = [
-  { name: 'Monumen Nasional', address: 'Gambir, Jakarta Pusat', lat: -6.17539, lon: 106.82715 },
-  { name: 'Bundaran HI', address: 'Menteng, Jakarta Pusat', lat: -6.19492, lon: 106.8229 },
-  { name: 'Stasiun Gambir', address: 'Gambir, Jakarta Pusat', lat: -6.17672, lon: 106.83054 },
-  { name: 'Pasar Tanah Abang', address: 'Kampung Bali, Jakarta Pusat', lat: -6.18624, lon: 106.81517 },
-  { name: 'Taman Suropati', address: 'Menteng, Jakarta Pusat', lat: -6.1995, lon: 106.8328 },
-  { name: 'GBK', address: 'Senayan, Jakarta Pusat', lat: -6.21862, lon: 106.80245 }
+  { name: 'Taman Alun Kapuas', address: 'Putussibau Kota, Kapuas Hulu', lat: 0.8586, lon: 112.9254 },
+  { name: 'RSUD dr. Achmad Diponegoro', address: 'Putussibau Kota, Kapuas Hulu', lat: 0.8505, lon: 112.9288 },
+  { name: 'Pasar Pagi Putussibau', address: 'Putussibau Kota, Kapuas Hulu', lat: 0.8568, lon: 112.9235 },
+  { name: 'Masjid Agung Darunnajah', address: 'Putussibau Kota, Kapuas Hulu', lat: 0.8548, lon: 112.9261 },
+  { name: 'Bandara Pangsuma', address: 'Putussibau Utara, Kapuas Hulu', lat: 0.8358, lon: 112.9369 },
+  { name: 'Terminal Kedamin', address: 'Putussibau Selatan, Kapuas Hulu', lat: 0.8406, lon: 112.9282 }
 ];
 db.exec(`CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, base INTEGER, per_km INTEGER, minimum INTEGER, online INTEGER);
 INSERT OR IGNORE INTO settings VALUES (1, 5000, 2000, 10000, 1);
@@ -84,6 +85,7 @@ try {
   throw error;
 }
 const customerPush = createCustomerPush(db, fail);
+const coupons = createCoupons(db, fail, { field });
 const food = createFood(db, fail, { field, coordinates, auth });
 const getSettings = () => db.prepare('SELECT base, per_km, minimum FROM settings WHERE id = 1').get();
 const now = () => new Date().toISOString();
@@ -273,11 +275,11 @@ function orderChat(orderId, user, input, markRead = false) {
     const row = db.prepare(`SELECT id, owner_id, courier_id, status, chat_expires_at FROM orders WHERE id = ?
       AND (chat_expires_at IS NULL OR chat_expires_at > ?)`).get(orderId, Date.now());
     if (!row || (user.role === 'pemesan' ? row.owner_id : row.courier_id) !== user.id) fail(404, 'Percakapan tidak ditemukan.');
-    if (!row.owner_id || !row.courier_id) fail(409, 'Chat tersedia setelah pesanan diambil kurir.');
+    if (!row.owner_id || !row.courier_id) fail(409, 'Chat tersedia setelah pesanan diambil driver.');
     const canSend = messagingStatuses.has(row.status);
     let result;
     if (markRead) {
-      if (input.courierId !== row.courier_id) fail(409, 'Kurir pesanan berubah. Buka ulang chat.');
+      if (input.courierId !== row.courier_id) fail(409, 'Driver pesanan berubah. Buka ulang chat.');
       const id = input.lastReadId;
       if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM order_messages WHERE id = ? AND order_id = ? AND courier_id = ?')
         .get(id, row.id, row.courier_id)) fail(400, 'Pesan tidak ditemukan dalam percakapan ini.');
@@ -285,7 +287,7 @@ function orderChat(orderId, user, input, markRead = false) {
         ON CONFLICT(order_id, courier_id, reader_id) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)
         RETURNING last_read_id AS lastReadId`).get(row.id, row.courier_id, user.id, id);
     } else if (input) {
-      if (input.courierId !== row.courier_id) fail(409, 'Kurir pesanan berubah. Buka ulang chat.');
+      if (input.courierId !== row.courier_id) fail(409, 'Driver pesanan berubah. Buka ulang chat.');
       const clientId = field(input.clientId, 'ID pesan', 80);
       const message = field(input.text, 'Pesan', 500);
       const existing = db.prepare(`SELECT * FROM order_messages WHERE order_id = ? AND courier_id = ? AND sender_id = ? AND client_id = ?`)
@@ -344,18 +346,18 @@ function transition(order, user, input, row) {
   const isFood = order.service === 'food';
   const mustReturn = !ride && !isFood && ['delivering', 'issue'].includes(previous);
   const rules = {
-    accept: ['kurir', 'waiting', 'assigned', ride ? 'Pengemudi menerima pesanan' : 'Kurir menerima pesanan'],
-    assign: ['admin', 'waiting', 'assigned', ride ? 'Admin menugaskan pengemudi' : 'Admin menugaskan kurir'],
+    accept: ['kurir', 'waiting', 'assigned', 'Driver menerima pesanan'],
+    assign: ['admin', 'waiting', 'assigned', 'Admin menugaskan driver'],
     release: ['admin', 'assigned', 'waiting', 'Pesanan dikembalikan ke antrean'],
     pickup: ['kurir', 'assigned', 'delivering', ride ? 'Penumpang dijemput dan perjalanan dimulai' : isFood ? 'Pesanan makanan diambil dari resto' : 'Barang dijemput dan tunai diterima'],
     complete: ['kurir', 'delivering', 'finished', ride ? 'Perjalanan selesai dan tunai diterima' : isFood ? 'Makanan diserahkan dan tunai diterima' : 'Barang diserahkan'],
-    issue: ['kurir', 'delivering', 'issue', ride ? 'Pengemudi melaporkan kendala' : 'Kurir melaporkan kendala'],
+    issue: ['kurir', 'delivering', 'issue', 'Driver melaporkan kendala'],
     retry: ['admin', 'issue', 'delivering', ride ? 'Admin melanjutkan perjalanan' : 'Admin meminta percobaan ulang'],
     return: ['admin', 'issue', 'returning', 'Admin meminta pengembalian barang'],
     returned: ['kurir', 'returning', order.cancelledByCourier ? 'cancelled' : 'returned', 'Barang dikembalikan ke pengirim'],
     cancel: ['pemesan', 'waiting', 'cancelled', 'Pemesan membatalkan pesanan'],
     courierCancel: ['kurir', ['assigned', 'delivering', 'issue'], mustReturn ? 'returning' : 'cancelled',
-      mustReturn ? 'Kurir membatalkan pengiriman dan akan mengembalikan barang ke pengirim' : ride ? 'Pengemudi membatalkan pesanan' : 'Kurir membatalkan pesanan'],
+      mustReturn ? 'Driver membatalkan pengiriman dan akan mengembalikan barang ke pengirim' : 'Driver membatalkan pesanan'],
     adminCancel: ['admin', (ride || isFood) ? ['waiting', 'assigned', 'issue'] : 'waiting', 'Admin membatalkan pesanan']
   };
   const rule = Object.hasOwn(rules, action) && rules[action];
@@ -369,9 +371,9 @@ function transition(order, user, input, row) {
   }
   let courierId = row.courier_id;
   if (['assign', 'accept'].includes(action)) {
-    const id = action === 'accept' ? user.id : field(input.courierId, 'Kurir', 36);
+    const id = action === 'accept' ? user.id : field(input.courierId, 'Driver', 36);
     const courier = db.prepare("SELECT id, name, online FROM users WHERE id = ? AND role = 'kurir'").get(id);
-    if (!courier?.online) fail(409, 'Pilih kurir yang sedang online.');
+    if (!courier?.online) fail(409, 'Pilih driver yang sedang online.');
     courierId = courier.id;
     order.courier = courier.name;
     if (row.owner_id) order.rideAssignment = randomBytes(16).toString('hex');
@@ -411,6 +413,7 @@ async function api(req, res, url, path, portal) {
   const method = req.method;
   if (method === 'POST' && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) fail(403, 'Asal permintaan tidak diizinkan.');
   if (method === 'GET' && path === '/api/config') return send(res, { routing: Boolean(key), tileKey: process.env.GEOAPIFY_TILE_KEY || '', places });
+  if (method === 'GET' && path === '/api/captcha') return send(res, auth.issueCaptcha());
   if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
     const registering = path === '/api/register';
     if (registering && portal.role !== 'pemesan') fail(404, 'Halaman atau tindakan tidak ditemukan.');
@@ -434,7 +437,7 @@ async function api(req, res, url, path, portal) {
   const { role } = user;
   if (method === 'POST' && path === '/api/password') {
     await auth.changePassword(req, res, portal, session, await body(req), () => {
-      if (role === 'pemesan') customerPush.dropUserSubscriptions(user.id);
+      if (role === 'pemesan') customerPush.dropOtherUserSubscriptions(user.id, tokenHash);
     });
     return send(res, {});
   }
@@ -533,9 +536,16 @@ async function api(req, res, url, path, portal) {
     const courierBodyLimit = 3 * 1024 * 1024;
     if (method === 'POST' && path === '/api/couriers') return send(res, await auth.add(await body(req, courierBodyLimit), 'kurir'), 201);
     const courier = /^\/api\/couriers\/([a-f0-9-]{36})$/.exec(path);
-    if (method === 'POST' && courier) return send(res, auth.updateCourier(courier[1], await body(req, courierBodyLimit)));
+    if (method === 'POST' && courier) return send(res, await auth.updateCourier(courier[1], await body(req, courierBodyLimit)));
     const courierPhoto = /^\/api\/couriers\/([a-f0-9-]{36})\/photo$/.exec(path);
     if (method === 'GET' && courierPhoto) return sendPhoto(res, auth.getCourierPhoto(courierPhoto[1]));
+    if (method === 'GET' && path === '/api/customers') return send(res, auth.listCustomers());
+    const customerPassword = /^\/api\/customers\/([a-f0-9-]{36})\/password$/.exec(path);
+    if (method === 'POST' && customerPassword) {
+      await auth.resetCustomerPassword(customerPassword[1], (await body(req)).password);
+      customerPush.dropUserSubscriptions(customerPassword[1]);
+      return send(res, {});
+    }
   }
   const courierPhone = /^\/api\/couriers\/([a-f0-9-]{36})\/phone$/.exec(path);
   if (method === 'POST' && courierPhone && role === 'admin') {
@@ -570,11 +580,17 @@ async function api(req, res, url, path, portal) {
     if (method === 'POST' && restoPath) return send(res, await food.updateRestaurant(restoPath[1], await body(req, mediaBodyLimit)));
     const restoDelete = /^\/api\/food\/restaurants\/(RS-[A-F0-9]{8})\/delete$/.exec(path);
     if (method === 'POST' && restoDelete) { await body(req); food.deleteRestaurant(restoDelete[1]); return send(res, {}); }
+    if (method === 'GET' && path === '/api/coupons') return send(res, coupons.list());
+    if (method === 'POST' && path === '/api/coupons') return send(res, coupons.add(await body(req)), 201);
+    const couponPath = /^\/api\/coupons\/(CP-[A-F0-9]{8})$/.exec(path);
+    if (method === 'POST' && couponPath) return send(res, coupons.update(couponPath[1], await body(req)));
+    const couponDelete = /^\/api\/coupons\/(CP-[A-F0-9]{8})\/delete$/.exec(path);
+    if (method === 'POST' && couponDelete) { await body(req); coupons.remove(couponDelete[1]); return send(res, {}); }
   }
   if (role === 'resto') {
     if (method === 'GET' && path === '/api/food/my-restaurant') return send(res, food.getRestaurant(user.restaurantId));
     if (method === 'POST' && path === '/api/food/my-restaurant') {
-      const { password: _ignored, ...restoInput } = await body(req, mediaBodyLimit);
+      const { password: _ignored, contractDuration: _cd, contractCustomDate: _ccd, ...restoInput } = await body(req, mediaBodyLimit);
       return send(res, await food.updateRestaurant(user.restaurantId, restoInput));
     }
     if (method === 'POST' && path === '/api/food/my-restaurant/open') {
@@ -619,6 +635,19 @@ async function api(req, res, url, path, portal) {
     quotes.set(quote.id, { ...quote, tokenHash });
     return send(res, quote);
   }
+  if (method === 'POST' && path === '/api/coupons/check' && role === 'pemesan') {
+    const input = await body(req);
+    const quote = quotes.get(input.quoteId);
+    if (!quote || quote.tokenHash !== tokenHash || quote.expires <= Date.now()) {
+      fail(409, 'Estimasi kedaluwarsa. Hitung tarif kembali.');
+    }
+    let subtotal = 0;
+    if (quote.service === 'food') {
+      const prepared = food.prepareOrder(input.restaurantId, input.items);
+      subtotal = prepared.subtotal;
+    }
+    return send(res, coupons.preview(input.code, { service: quote.service, serviceFee: quote.total, subtotal }));
+  }
   if (method === 'POST' && path === '/api/orders' && role === 'pemesan') {
     const input = await body(req);
     const { service = 'delivery' } = input;
@@ -657,7 +686,32 @@ async function api(req, res, url, path, portal) {
       note: field(input.note, 'Catatan', 300, false),
       createdAt: now(), events: [{ text: 'Pesanan dibuat', at: now() }]
     };
-    db.prepare('INSERT INTO orders (id, status, data, owner_id) VALUES (?, ?, ?, ?)').run(id, order.status, JSON.stringify(order), user.id);
+    const couponCode = typeof input.couponCode === 'string' ? input.couponCode.trim() : '';
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (couponCode) {
+        const applied = coupons.redeem(couponCode, {
+          service,
+          serviceFee: quote.total,
+          subtotal: service === 'food' ? details.foodSubtotal : 0
+        });
+        order.originalTotal = applied.originalTotal;
+        order.total = applied.finalTotal;
+        order.coupon = {
+          id: applied.id,
+          code: applied.code,
+          scope: applied.scope,
+          discountType: applied.discountType,
+          discountValue: applied.discountValue,
+          discountAmount: applied.discountAmount
+        };
+      }
+      db.prepare('INSERT INTO orders (id, status, data, owner_id) VALUES (?, ?, ?, ?)').run(id, order.status, JSON.stringify(order), user.id);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
     quotes.delete(quote.id);
     return send(res, visible(order, role, user.id), 201);
   }
@@ -679,7 +733,7 @@ async function api(req, res, url, path, portal) {
   }
   if (method === 'POST' && path === '/api/online' && role === 'kurir') {
     const { online } = await body(req);
-    if (typeof online !== 'boolean') fail(400, 'Status kurir tidak valid.');
+    if (typeof online !== 'boolean') fail(400, 'Status driver tidak valid.');
     db.prepare('UPDATE users SET online = ? WHERE id = ?').run(Number(online), user.id);
     return send(res, { online });
   }
@@ -692,7 +746,7 @@ async function api(req, res, url, path, portal) {
   fail(404, 'Halaman atau tindakan tidak ditemukan.');
 }
 
-const assets = { '/app.js': ['app.js', 'text/javascript'], '/food.js': ['food.js', 'text/javascript'], '/portals.js': ['portals.js', 'text/javascript'], '/map.js': ['map.js', 'text/javascript'],
+const assets = { '/app.js': ['app.js', 'text/javascript'], '/food.js': ['food.js', 'text/javascript'], '/coupons.js': ['coupons.js', 'text/javascript'], '/portals.js': ['portals.js', 'text/javascript'], '/map.js': ['map.js', 'text/javascript'],
   '/style.css': ['style.css', 'text/css'], '/delivery-hero.png': ['delivery-hero.png', 'image/png'],
   '/customer-push.js': ['customer-push.js', 'text/javascript'], '/sw.js': ['sw.js', 'text/javascript'],
   '/ride-location.js': ['ride-location.js', 'text/javascript'],

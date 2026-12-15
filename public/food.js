@@ -4,6 +4,82 @@ export function createFoodUI({
   const cart = { restaurantId: null, restaurant: null, items: new Map(), note: '' };
   let carouselTimer;
   let activeCleanup;
+  const contractDateFmt = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeZone: 'Asia/Jakarta' });
+  const contractDurationDays = { '3d': 3, '7d': 7, '30d': 30, '365d': 365 };
+
+  function contractSummary(resto) {
+    if (!resto?.contractExpiresAt) return { active: true, label: 'Tanpa batas', dateText: '' };
+    const expiresMs = Date.parse(resto.contractExpiresAt);
+    const diffMs = expiresMs - Date.now();
+    const dateText = contractDateFmt.format(new Date(expiresMs));
+    if (diffMs <= 0) return { active: false, label: 'Kontrak habis', dateText };
+    const days = Math.max(1, Math.ceil(diffMs / 86_400_000));
+    return { active: true, label: `Sisa ${days} hari`, dateText };
+  }
+
+  function contractFields(resto = null) {
+    const info = resto ? contractSummary(resto) : null;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+    return `<div class="field-grid contract-fields">
+      <label class="field"><span>${resto ? 'Perpanjang / ubah durasi kerja sama' : 'Durasi kerja sama'}</span>
+        <select name="contractDuration">
+          ${resto ? '<option value="keep" selected>Pertahankan durasi saat ini</option>' : ''}
+          <option value="3d">${resto ? 'Tambah 3 hari' : '3 hari'}</option>
+          <option value="7d">${resto ? 'Tambah 7 hari' : '7 hari'}</option>
+          <option value="30d"${resto ? '' : ' selected'}>${resto ? 'Tambah 30 hari' : '30 hari'}</option>
+          <option value="365d">${resto ? 'Tambah 1 tahun' : '1 tahun'}</option>
+          <option value="unlimited">${resto ? 'Ubah ke tanpa batas' : 'Tanpa batas'}</option>
+          <option value="custom">${resto ? 'Atur tanggal custom' : 'Tanggal custom'}</option>
+        </select>
+      </label>
+      <label class="field" data-contract-custom-wrap hidden><span>Tanggal berakhir custom</span>
+        <input type="date" name="contractCustomDate" min="${today}">
+      </label>
+    </div>
+    <p class="password-hint contract-preview" data-contract-preview>${info ? `Saat ini: ${esc(info.label)}${info.dateText ? ` (s/d ${esc(info.dateText)})` : ''}` : ''}</p>`;
+  }
+
+  function wireContractFields(form, currentExpiresAt = null) {
+    const select = form.elements.contractDuration;
+    const customWrap = form.querySelector('[data-contract-custom-wrap]');
+    const customInput = form.elements.contractCustomDate;
+    const preview = form.querySelector('[data-contract-preview]');
+    function updatePreview() {
+      const value = select.value;
+      const isCustom = value === 'custom';
+      customWrap.hidden = !isCustom;
+      customInput.required = isCustom;
+      const currentMs = currentExpiresAt ? Date.parse(currentExpiresAt) : 0;
+      const remainingMs = Number.isFinite(currentMs) ? currentMs - Date.now() : 0;
+      if (value === 'keep') {
+        const info = contractSummary({ contractExpiresAt: currentExpiresAt });
+        preview.textContent = `Saat ini: ${info.label}${info.dateText ? ` (s/d ${info.dateText})` : ''}`;
+        return;
+      }
+      if (value === 'unlimited') {
+        preview.textContent = 'Berlaku tanpa batas waktu.';
+        return;
+      }
+      if (isCustom) {
+        if (!customInput.value) { preview.textContent = 'Pilih tanggal berakhir kerja sama.'; return; }
+        const ms = Date.parse(`${customInput.value}T23:59:59.999+07:00`);
+        preview.textContent = Number.isFinite(ms) ? `Berlaku s/d ${contractDateFmt.format(new Date(ms))}` : 'Tanggal tidak valid.';
+        return;
+      }
+      const days = contractDurationDays[value] || 0;
+      const baseMs = currentExpiresAt && remainingMs > 0 ? currentMs : Date.now();
+      const targetDate = contractDateFmt.format(new Date(baseMs + days * 86_400_000));
+      if (currentExpiresAt && remainingMs > 0) {
+        const remDays = Math.max(1, Math.ceil(remainingMs / 86_400_000));
+        preview.textContent = `Sisa ${remDays} hari + ${days} hari → Berlaku s/d ${targetDate}`;
+      } else {
+        preview.textContent = `Berlaku ${days} hari (s/d ${targetDate})`;
+      }
+    }
+    select.addEventListener('change', updatePreview);
+    customInput.addEventListener('input', updatePreview);
+    updatePreview();
+  }
 
   function cleanup() {
     clearInterval(carouselTimer);
@@ -89,41 +165,132 @@ export function createFoodUI({
     }
     if (!main.isConnected) return;
 
+    let bannerQuery = '';
+    let bannerPage = 1;
+    let bannerPageSize = 5;
+
     function paint() {
-      main.innerHTML = `<section class="page-heading"><div><h1>Banner Promo NerapakFood</h1><p>Upload gambar iklan resto mitra atau promo NerapakYou untuk hero carousel di menu NerapakFood.</p></div></section>
-        <form id="banner-form" class="card tariff-card">
-          <header class="card-title"><span class="card-icon">${icon('image', 19)}</span><div><h2>Tambah gambar iklan</h2><p>Hero NerapakFood otomatis bergerak sesuai jumlah banner aktif.</p></div></header>
-          <div class="field-grid">
-            <label class="field"><span>Judul iklan / promo</span><input name="title" placeholder="Contoh: Diskon Ayam Geprek 30%" maxlength="100" required></label>
-            <label class="field"><span>Tautan iklan</span><select name="restaurantId">${renderBannerOptions(restaurants)}</select></label>
-            <label class="field"><span>Keterangan singkat (opsional)</span><input name="subtitle" placeholder="Contoh: Berlaku sepanjang hari" maxlength="180"></label>
-            <label class="field"><span>Urutan tampil</span><input name="sortOrder" type="number" min="0" max="9999" value="0"></label>
-          </div>
-          ${foodImageField('Gambar banner (disarankan landscape)', '', true, 'banner-add-help')}
-          <label class="check-field food-check"><input type="checkbox" name="active" checked> Tampilkan di hero NerapakFood</label>
-          <p class="form-error" role="alert" hidden></p>
-          <button class="primary" type="submit">Upload banner ${icon('plus', 17)}</button>
-        </form>
-        <section class="card courier-list food-admin-list">
-          <h2>Daftar banner (${banners.length})</h2>
-          ${banners.length ? banners.map(b => `<div class="food-admin-row">
-            <div class="courier-info">
-              <img class="food-banner-thumb" src="${bannerImageSrc(b, '/admin')}" alt="${esc(b.title)}" width="104" height="58">
-              <div>
-                <strong>${esc(b.title)}</strong>
-                <small>${b.restaurantName ? `Iklan Resto · ${esc(b.restaurantName)}` : 'Promo Umum NerapakYou'} · Urutan ${b.sortOrder}</small>
-                ${b.subtitle ? `<small>${esc(b.subtitle)}</small>` : ''}
-              </div>
+      main.innerHTML = `<section class="page-heading">
+          <div><h1>Banner Promo NerapakFood</h1><p>Kelola gambar iklan resto mitra atau promo NerapakYou untuk hero carousel di menu NerapakFood.</p></div>
+          <button type="button" class="primary" id="open-add-banner">${icon('plus', 17)} Tambah Banner Promo</button>
+        </section>
+        <section class="card orders-card food-datatable-card">
+          <div class="datatable-toolbar">
+            <h2>Daftar banner promo (<span data-banner-total>${banners.length}</span>)</h2>
+            <div class="datatable-controls">
+              <input id="banner-table-search" type="search" value="${esc(bannerQuery)}" placeholder="Cari judul, keterangan, resto…" maxlength="80">
+              <label class="filter"><span>Tampil</span>
+                <select id="banner-table-size"><option value="5"${bannerPageSize === 5 ? ' selected' : ''}>5</option><option value="10"${bannerPageSize === 10 ? ' selected' : ''}>10</option><option value="25"${bannerPageSize === 25 ? ' selected' : ''}>25</option></select>
+              </label>
             </div>
-            <span class="courier-actions">
-              <span class="badge ${b.active ? 'finished' : ''}">${b.active ? 'Aktif' : 'Nonaktif'}</span>
-              <button class="secondary" type="button" data-edit-banner="${b.id}">Edit</button>
-              <button class="secondary danger-btn" type="button" data-delete-banner="${b.id}">Hapus</button>
-            </span>
-          </div>`).join('') : '<p>Belum ada gambar banner yang diupload.</p>'}
+          </div>
+          <div class="table-wrap">
+            <table class="food-datatable">
+              <thead><tr><th>Banner</th><th>Tautan</th><th>Urutan</th><th>Status</th><th>Aksi</th></tr></thead>
+              <tbody data-banner-tbody></tbody>
+            </table>
+          </div>
+          <div class="datatable-footer">
+            <span class="datatable-info" data-banner-info></span>
+            <div class="datatable-pagination" data-banner-pager></div>
+          </div>
         </section>`;
 
-      const form = main.querySelector('#banner-form');
+      const tbody = main.querySelector('[data-banner-tbody]');
+      const info = main.querySelector('[data-banner-info]');
+      const pager = main.querySelector('[data-banner-pager]');
+      const totalEl = main.querySelector('[data-banner-total]');
+
+      function paintBannerTable() {
+        const q = bannerQuery.trim().toLowerCase();
+        const filtered = q
+          ? banners.filter(b => `${b.title} ${b.subtitle || ''} ${b.restaurantName || ''}`.toLowerCase().includes(q))
+          : banners;
+        const total = filtered.length;
+        const pages = Math.max(1, Math.ceil(total / bannerPageSize));
+        bannerPage = Math.min(bannerPage, pages);
+        const start = (bannerPage - 1) * bannerPageSize;
+        const slice = filtered.slice(start, start + bannerPageSize);
+        totalEl.textContent = banners.length;
+        info.textContent = total ? `Menampilkan ${start + 1}–${start + slice.length} dari ${total} banner` : 'Tidak ada banner';
+
+        tbody.innerHTML = slice.length ? slice.map(b => `<tr>
+          <td><div class="courier-info">
+            <img class="food-banner-thumb" src="${bannerImageSrc(b, '/admin')}" alt="${esc(b.title)}" width="104" height="58">
+            <div><strong>${esc(b.title)}</strong>${b.subtitle ? `<small>${esc(b.subtitle)}</small>` : ''}</div>
+          </div></td>
+          <td>${esc(b.restaurantName ? `Resto · ${b.restaurantName}` : 'Promo Umum NerapakYou')}</td>
+          <td>${b.sortOrder}</td>
+          <td><span class="badge ${b.active ? 'finished' : ''}">${b.active ? 'Aktif' : 'Nonaktif'}</span></td>
+          <td><div class="datatable-actions">
+            <button class="secondary" type="button" data-edit-banner="${b.id}">Edit</button>
+            <button class="secondary danger-btn" type="button" data-delete-banner="${b.id}">Hapus</button>
+          </div></td>
+        </tr>`).join('') : `<tr><td colspan="5" class="datatable-empty">${banners.length ? 'Tidak ada banner yang cocok dengan pencarian.' : 'Belum ada gambar banner yang diupload.'}</td></tr>`;
+
+        pager.innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => i + 1)
+          .map(p => `<button type="button" class="datatable-page${p === bannerPage ? ' active' : ''}" data-banner-page="${p}">${p}</button>`).join('') : '';
+      }
+
+      tbody.onclick = async event => {
+        const editBtn = event.target.closest('[data-edit-banner]');
+        if (editBtn) {
+          openBannerEditor(banners.find(b => b.id === editBtn.dataset.editBanner));
+          return;
+        }
+        const delBtn = event.target.closest('[data-delete-banner]');
+        if (delBtn) {
+          const banner = banners.find(b => b.id === delBtn.dataset.deleteBanner);
+          if (!banner) return;
+          delBtn.disabled = true;
+          try {
+            await api(`/api/food/banners/${banner.id}/delete`, { data: {} });
+            banners = banners.filter(b => b.id !== banner.id);
+            paintBannerTable();
+            notify('Banner dihapus.');
+          } catch (error) {
+            notify(error.message, true);
+            delBtn.disabled = false;
+          }
+        }
+      };
+      pager.onclick = event => {
+        const btn = event.target.closest('[data-banner-page]');
+        if (!btn) return;
+        bannerPage = Number(btn.dataset.bannerPage);
+        paintBannerTable();
+      };
+      main.querySelector('#banner-table-search').addEventListener('input', e => {
+        bannerQuery = e.target.value;
+        bannerPage = 1;
+        paintBannerTable();
+      });
+      main.querySelector('#banner-table-size').addEventListener('change', e => {
+        bannerPageSize = Number(e.target.value);
+        bannerPage = 1;
+        paintBannerTable();
+      });
+      main.querySelector('#open-add-banner').onclick = openAddBannerDialog;
+      paintBannerTable();
+    }
+
+    function openAddBannerDialog() {
+      dialog.innerHTML = `<form id="banner-form">
+        <div class="dialog-heading"><div><p>Banner Promo NerapakFood</p><h2>Tambah Banner Promo</h2></div><button type="button" class="icon-button" data-close>${icon('close')}</button></div>
+        <div class="field-grid">
+          <label class="field"><span>Judul iklan / promo</span><input name="title" placeholder="Contoh: Diskon Ayam Geprek 30%" maxlength="100" required></label>
+          <label class="field"><span>Tautan iklan</span><select name="restaurantId">${renderBannerOptions(restaurants)}</select></label>
+          <label class="field"><span>Keterangan singkat (opsional)</span><input name="subtitle" placeholder="Contoh: Berlaku sepanjang hari" maxlength="180"></label>
+          <label class="field"><span>Urutan tampil</span><input name="sortOrder" type="number" min="0" max="9999" value="0"></label>
+        </div>
+        ${foodImageField('Gambar banner (disarankan landscape)', '', true, 'banner-add-help')}
+        <label class="check-field food-check"><input type="checkbox" name="active" checked> Tampilkan di hero NerapakFood</label>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions"><button type="button" class="secondary" data-close>Batal</button><button class="primary" type="submit">Upload banner ${icon('plus', 17)}</button></div>
+      </form>`;
+      const form = dialog.querySelector('#banner-form');
+      dialog.querySelectorAll('[data-close]').forEach(btn => btn.onclick = () => dialog.close());
+      dialog.showModal();
       form.onsubmit = async event => {
         event.preventDefault();
         const button = form.querySelector('[type="submit"]');
@@ -138,6 +305,7 @@ export function createFoodUI({
           const created = await api('/api/food/banners', { data: payload });
           banners.push(created);
           banners.sort((a, b) => a.sortOrder - b.sortOrder);
+          dialog.close();
           paint();
           notify('Banner iklan ditambahkan.');
         } catch (error) {
@@ -146,26 +314,6 @@ export function createFoodUI({
           button.disabled = false;
         }
       };
-
-      main.querySelectorAll('[data-edit-banner]').forEach(btn => {
-        btn.onclick = () => openBannerEditor(banners.find(b => b.id === btn.dataset.editBanner));
-      });
-      main.querySelectorAll('[data-delete-banner]').forEach(btn => {
-        btn.onclick = async () => {
-          const banner = banners.find(b => b.id === btn.dataset.deleteBanner);
-          if (!banner) return;
-          btn.disabled = true;
-          try {
-            await api(`/api/food/banners/${banner.id}/delete`, { data: {} });
-            banners = banners.filter(b => b.id !== banner.id);
-            paint();
-            notify('Banner dihapus.');
-          } catch (error) {
-            notify(error.message, true);
-            btn.disabled = false;
-          }
-        };
-      });
     }
 
     function openBannerEditor(banner) {
@@ -332,7 +480,9 @@ export function createFoodUI({
       const slice = filtered.slice(startIndex, startIndex + pageSize);
       if (totalEl) totalEl.textContent = String(restaurants.length);
 
-      tbody.innerHTML = slice.length ? slice.map(r => `<tr>
+      tbody.innerHTML = slice.length ? slice.map(r => {
+        const contract = contractSummary(r);
+        return `<tr>
         <td>
           <div class="datatable-resto">
             ${r.hasPhoto ? `<img class="courier-photo" src="${restaurantImageSrc(r, '/admin')}" alt="${esc(r.name)}" width="40" height="40">` : `<span class="order-icon datatable-icon">${icon('food', 18)}</span>`}
@@ -343,13 +493,15 @@ export function createFoodUI({
         <td><div class="datatable-address"><span>${esc(r.address)}</span>${r.phone ? `<small>${esc(r.phone)}</small>` : ''}</div></td>
         <td>${r.menuCount ?? 0} menu</td>
         <td><span class="badge ${r.open ? 'finished' : ''}">${r.open ? 'Buka' : 'Tutup'}</span></td>
+        <td><div class="datatable-contract"><strong class="contract-status${contract.active ? '' : ' is-expired'}">${esc(contract.label)}</strong>${contract.dateText ? `<small>${esc(contract.dateText)}</small>` : ''}</div></td>
         <td>
           <div class="datatable-actions">
             <button class="secondary" type="button" data-edit-resto="${r.id}">Edit</button>
             <button class="secondary danger-btn" type="button" data-delete-resto="${r.id}">Hapus</button>
           </div>
         </td>
-      </tr>`).join('') : `<tr><td colspan="6" class="datatable-empty">${restaurants.length ? 'Tidak ada mitra resto yang cocok dengan pencarian.' : 'Belum ada mitra resto terdaftar.'}</td></tr>`;
+      </tr>`;
+      }).join('') : `<tr><td colspan="7" class="datatable-empty">${restaurants.length ? 'Tidak ada mitra resto yang cocok dengan pencarian.' : 'Belum ada mitra resto terdaftar.'}</td></tr>`;
 
       const startLabel = filtered.length ? startIndex + 1 : 0;
       const endLabel = Math.min(startIndex + pageSize, filtered.length);
@@ -396,46 +548,23 @@ export function createFoodUI({
 
     function paint() {
       cleanup();
-      main.innerHTML = `<section class="page-heading"><div><h1>Mitra Resto</h1><p>Daftarkan resto mitra NerapakFood beserta akun pengelolanya untuk masuk ke halaman <a class="text-button" href="/resto" target="_blank" rel="noopener">/resto</a>.</p></div></section>
-        <form id="resto-form" class="card tariff-card">
-          <header class="card-title"><span class="card-icon">${icon('food', 19)}</span><div><h2>Daftarkan mitra resto</h2><p>Isi data resto, titik lokasi di peta, serta username dan kata sandi pengelola resto.</p></div></header>
-          <div class="field-grid">
-            <label class="field"><span>Nama resto</span><input name="name" placeholder="Contoh: Ayam Geprek Juara" maxlength="120" required></label>
-            <label class="field"><span>Kategori</span><input name="category" placeholder="Contoh: Ayam & Bebek" maxlength="60" required></label>
-            <label class="field"><span>Telepon resto (opsional)</span><input name="phone" type="tel" placeholder="081234567890" maxlength="28"></label>
-            <label class="field"><span>Alamat resto</span><input name="address" placeholder="Alamat lengkap resto" maxlength="250" required></label>
-            <label class="field"><span>Username pengelola resto</span><input name="username" placeholder="Contoh: ayam.geprek" minlength="3" maxlength="40" pattern="[a-zA-Z0-9._-]{3,40}" autocomplete="off" required></label>
-            <label class="field"><span>Kata sandi pengelola resto</span><input name="password" type="password" ${passwordLimits} autocomplete="new-password" aria-describedby="resto-pass-hint" required><small id="resto-pass-hint" class="password-hint">${passwordHint}</small></label>
-          </div>
-          <div class="location-field food-loc-picker">
-            <label>Titik lokasi resto di peta</label>
-            <div class="location-control">
-              <div class="loc-input"><span class="loc-marker from">A</span><input data-loc-search placeholder="Cari nama jalan / area resto…" autocomplete="off">
-                ${getConfig().routing ? '' : '<button type="button" class="gps-button" data-loc-sample>Titik contoh</button>'}
-              </div>
-              <div class="suggestions" data-loc-results hidden></div>
-            </div>
-            <p class="loc-address" data-coord-label>Klik peta untuk menentukan titik koordinat resto.</p>
-            <div class="map food-admin-map" data-loc-map></div>
-          </div>
-          ${foodImageField('Foto resto (opsional)', '', false, 'resto-add-help')}
-          <label class="check-field food-check"><input type="checkbox" name="open" checked> Resto sedang buka</label>
-          <p class="form-error" role="alert" hidden></p>
-          <button class="primary" type="submit">Daftarkan resto ${icon('plus', 17)}</button>
-        </form>
+      main.innerHTML = `<section class="page-heading">
+          <div><h1>Mitra Resto</h1><p>Kelola resto mitra NerapakFood dan akun pengelolanya untuk masuk ke halaman <a class="text-button" href="/resto" target="_blank" rel="noopener">/resto</a>.</p></div>
+          <button type="button" class="primary" id="open-add-resto">${icon('plus', 17)} Tambah Mitra Resto</button>
+        </section>
         <section class="card orders-card food-datatable-card">
           <div class="datatable-toolbar">
             <h2>Daftar mitra resto (<span data-resto-total>${restaurants.length}</span>)</h2>
             <div class="datatable-controls">
-              <input id="resto-table-search" type="search" placeholder="Cari nama, username, kategori…" maxlength="80">
+              <input id="resto-table-search" type="search" value="${esc(tableQuery)}" placeholder="Cari nama, username, kategori…" maxlength="80">
               <label class="filter"><span>Tampil</span>
-                <select id="resto-table-size"><option value="5" selected>5</option><option value="10">10</option><option value="25">25</option></select>
+                <select id="resto-table-size"><option value="5"${pageSize === 5 ? ' selected' : ''}>5</option><option value="10"${pageSize === 10 ? ' selected' : ''}>10</option><option value="25"${pageSize === 25 ? ' selected' : ''}>25</option></select>
               </label>
             </div>
           </div>
           <div class="table-wrap">
             <table class="food-datatable">
-              <thead><tr><th>Resto</th><th>Username</th><th>Alamat & Kontak</th><th>Menu</th><th>Status</th><th>Aksi</th></tr></thead>
+              <thead><tr><th>Resto</th><th>Username</th><th>Alamat & Kontak</th><th>Menu</th><th>Status</th><th>Durasi Kontrak</th><th>Aksi</th></tr></thead>
               <tbody data-resto-tbody></tbody>
             </table>
           </div>
@@ -444,10 +573,6 @@ export function createFoodUI({
             <div class="datatable-pagination" data-resto-pager></div>
           </div>
         </section>`;
-
-      const form = main.querySelector('#resto-form');
-      let pickedCoords = null;
-      wireLocationPicker(form, null, coords => { pickedCoords = coords; });
 
       main.querySelector('#resto-table-search').addEventListener('input', e => {
         tableQuery = e.target.value;
@@ -459,7 +584,49 @@ export function createFoodUI({
         currentPage = 1;
         paintTable();
       });
+      main.querySelector('#open-add-resto').onclick = openAddRestaurantDialog;
       paintTable();
+    }
+
+    function openAddRestaurantDialog() {
+      dialog.innerHTML = `<form id="resto-form">
+        <div class="dialog-heading"><div><p>Mitra Resto NerapakFood</p><h2>Tambah Mitra Resto</h2></div><button type="button" class="icon-button" data-close>${icon('close')}</button></div>
+        <div class="field-grid">
+          <label class="field"><span>Nama resto</span><input name="name" placeholder="Contoh: Ayam Geprek Juara" maxlength="120" required></label>
+          <label class="field"><span>Kategori</span><input name="category" placeholder="Contoh: Ayam & Bebek" maxlength="60" required></label>
+          <label class="field"><span>Telepon resto (opsional)</span><input name="phone" type="tel" placeholder="081234567890" maxlength="28"></label>
+          <label class="field"><span>Alamat resto</span><input name="address" placeholder="Alamat lengkap resto" maxlength="250" required></label>
+          <label class="field"><span>Username pengelola resto</span><input name="username" placeholder="Contoh: ayam.geprek" minlength="3" maxlength="40" pattern="[a-zA-Z0-9._-]{3,40}" autocomplete="off" required></label>
+          <label class="field"><span>Kata sandi pengelola resto</span><input name="password" type="password" ${passwordLimits} autocomplete="new-password" aria-describedby="resto-pass-hint" required><small id="resto-pass-hint" class="password-hint">${passwordHint}</small></label>
+        </div>
+        <div class="location-field food-loc-picker">
+          <label>Titik lokasi resto di peta</label>
+          <div class="location-control">
+            <div class="loc-input"><span class="loc-marker from">A</span><input data-loc-search placeholder="Cari nama jalan / area resto…" autocomplete="off">
+              ${getConfig().routing ? '' : '<button type="button" class="gps-button" data-loc-sample>Titik contoh</button>'}
+            </div>
+            <div class="suggestions" data-loc-results hidden></div>
+          </div>
+          <p class="loc-address" data-coord-label>Klik peta untuk menentukan titik koordinat resto.</p>
+          <div class="map food-admin-map" data-loc-map></div>
+        </div>
+        ${contractFields()}
+        ${foodImageField('Foto resto (opsional)', '', false, 'resto-add-help')}
+        <label class="check-field food-check"><input type="checkbox" name="open" checked> Resto sedang buka</label>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions"><button type="button" class="secondary" data-close>Batal</button><button class="primary" type="submit">Daftarkan resto ${icon('plus', 17)}</button></div>
+      </form>`;
+      const form = dialog.querySelector('#resto-form');
+      wireContractFields(form);
+      dialog.showModal();
+      let pickedCoords = null;
+      const picker = wireLocationPicker(form, null, coords => { pickedCoords = coords; });
+      const closeDialog = () => {
+        picker.destroy();
+        dialog.close();
+      };
+      dialog.querySelectorAll('[data-close]').forEach(btn => btn.onclick = closeDialog);
+      dialog.addEventListener('close', () => picker.destroy(), { once: true });
 
       form.onsubmit = async event => {
         event.preventDefault();
@@ -480,6 +647,7 @@ export function createFoodUI({
           const created = await api('/api/food/restaurants', { data: payload });
           restaurants.unshift(created);
           currentPage = 1;
+          closeDialog();
           paint();
           notify(`Mitra resto ditambahkan (username: ${created.username}).`);
         } catch (error) {
@@ -501,6 +669,7 @@ export function createFoodUI({
           <label class="field"><span>Alamat resto</span><input name="address" value="${esc(resto.address)}" maxlength="250" required></label>
         </div>
         <label class="field food-desc-field"><span>Reset kata sandi pengelola (opsional)</span><input name="password" type="password" placeholder="Kosongkan jika tidak diubah" ${passwordLimits} autocomplete="new-password"></label>
+        ${contractFields(resto)}
         <div class="location-field food-loc-picker">
           <label>Titik lokasi resto di peta</label>
           <div class="location-control">
@@ -517,6 +686,7 @@ export function createFoodUI({
       </form>`;
       const form = dialog.querySelector('#edit-resto-form');
       wireImageToggle(form);
+      wireContractFields(form, resto.contractExpiresAt);
       dialog.showModal();
       let pickedCoords = { lat: resto.lat, lon: resto.lon };
       const picker = wireLocationPicker(form, pickedCoords, coords => { pickedCoords = coords; });
@@ -567,43 +737,76 @@ export function createFoodUI({
     }
     if (!main.isConnected) return;
 
+    let menuQuery = '';
+    let menuPage = 1;
+    let menuPageSize = 5;
+
     function paint() {
       main.innerHTML = `<section class="page-heading">
           <div><h1>Kelola Menu · ${esc(resto.name)}</h1><p>${esc(resto.category)} · ${esc(resto.address)}</p></div>
-          <button class="secondary online" id="resto-open-toggle" role="switch" aria-checked="${Boolean(resto.open)}"><i></i> ${resto.open ? 'Resto buka' : 'Resto tutup'}</button>
-        </section>
-        <form id="menu-form" class="card tariff-card">
-          <header class="card-title"><span class="card-icon">${icon('plus', 19)}</span><div><h2>Tambah menu baru</h2><p>Menu yang tersedia langsung tampil di halaman pemesan NerapakFood.</p></div></header>
-          <div class="field-grid">
-            <label class="field"><span>Nama menu</span><input name="name" placeholder="Contoh: Ayam Geprek Sambal Ijo" maxlength="100" required></label>
-            <label class="field"><span>Kategori menu</span><input name="category" placeholder="Contoh: Makanan Utama" value="Menu Utama" maxlength="60"></label>
-            <label class="field"><span>Harga (Rp)</span><input name="price" type="number" min="100" max="10000000" placeholder="18000" required></label>
-            <label class="field"><span>Urutan tampil</span><input name="sortOrder" type="number" min="0" max="9999" value="0"></label>
+          <div class="datatable-controls">
+            <button class="secondary online" id="resto-open-toggle" role="switch" aria-checked="${Boolean(resto.open)}"><i></i> ${resto.open ? 'Resto buka' : 'Resto tutup'}</button>
+            <button type="button" class="primary" id="open-add-menu">${icon('plus', 17)} Tambah Menu</button>
           </div>
-          <label class="field food-desc-field"><span>Deskripsi (opsional)</span><textarea name="description" maxlength="250" placeholder="Contoh: Nasi hangat + ayam krispi + lalapan"></textarea></label>
-          ${foodImageField('Foto menu (opsional)', '', false, 'menu-add-help')}
-          <label class="check-field food-check"><input type="checkbox" name="available" checked> Menu tersedia</label>
-          <p class="form-error" role="alert" hidden></p>
-          <button class="primary" type="submit">Tambah menu ${icon('plus', 17)}</button>
-        </form>
-        <section class="card courier-list food-admin-list">
-          <h2>Daftar menu (${resto.menus.length})</h2>
-          ${resto.menus.length ? resto.menus.map(m => `<div class="food-admin-row">
-            <div class="courier-info">
-              ${m.hasPhoto ? `<img class="courier-photo" src="${menuImageSrc(m, '/resto')}" alt="${esc(m.name)}" width="52" height="52">` : `<span class="order-icon">${icon('food', 20)}</span>`}
-              <div>
-                <strong>${esc(m.name)} · ${rupiah(m.price)}</strong>
-                <small>${esc(m.category)} · Urutan ${m.sortOrder}</small>
-                ${m.description ? `<small>${esc(m.description)}</small>` : ''}
-              </div>
+        </section>
+        <section class="card orders-card food-datatable-card">
+          <div class="datatable-toolbar">
+            <h2>Daftar menu (<span data-menu-total>${resto.menus.length}</span>)</h2>
+            <div class="datatable-controls">
+              <input id="menu-table-search" type="search" value="${esc(menuQuery)}" placeholder="Cari nama menu, kategori…" maxlength="80">
+              <label class="filter"><span>Tampil</span>
+                <select id="menu-table-size"><option value="5"${menuPageSize === 5 ? ' selected' : ''}>5</option><option value="10"${menuPageSize === 10 ? ' selected' : ''}>10</option><option value="25"${menuPageSize === 25 ? ' selected' : ''}>25</option></select>
+              </label>
             </div>
-            <span class="courier-actions">
-              <span class="badge ${m.available ? 'finished' : ''}">${m.available ? 'Tersedia' : 'Habis'}</span>
-              <button class="secondary" type="button" data-edit-menu="${m.id}">Edit</button>
-              <button class="secondary danger-btn" type="button" data-delete-menu="${m.id}">Hapus</button>
-            </span>
-          </div>`).join('') : '<p>Resto Anda belum memiliki menu.</p>'}
+          </div>
+          <div class="table-wrap">
+            <table class="food-datatable">
+              <thead><tr><th>Menu</th><th>Kategori</th><th>Harga</th><th>Urutan</th><th>Status</th><th>Aksi</th></tr></thead>
+              <tbody data-menu-tbody></tbody>
+            </table>
+          </div>
+          <div class="datatable-footer">
+            <span class="datatable-info" data-menu-info></span>
+            <div class="datatable-pagination" data-menu-pager></div>
+          </div>
         </section>`;
+
+      const tbody = main.querySelector('[data-menu-tbody]');
+      const info = main.querySelector('[data-menu-info]');
+      const pager = main.querySelector('[data-menu-pager]');
+      const totalEl = main.querySelector('[data-menu-total]');
+
+      function paintMenuTable() {
+        const q = menuQuery.trim().toLowerCase();
+        const filtered = q
+          ? resto.menus.filter(m => `${m.name} ${m.category} ${m.description || ''}`.toLowerCase().includes(q))
+          : resto.menus;
+        const total = filtered.length;
+        const pages = Math.max(1, Math.ceil(total / menuPageSize));
+        menuPage = Math.min(menuPage, pages);
+        const start = (menuPage - 1) * menuPageSize;
+        const slice = filtered.slice(start, start + menuPageSize);
+        totalEl.textContent = resto.menus.length;
+        info.textContent = total ? `Menampilkan ${start + 1}–${start + slice.length} dari ${total} menu` : 'Tidak ada menu';
+
+        tbody.innerHTML = slice.length ? slice.map(m => `<tr>
+          <td><div class="datatable-resto">
+            ${m.hasPhoto ? `<img class="courier-photo" src="${menuImageSrc(m, '/resto')}" alt="${esc(m.name)}" width="40" height="40">` : `<span class="order-icon datatable-icon">${icon('food', 18)}</span>`}
+            <div><strong>${esc(m.name)}</strong>${m.description ? `<small>${esc(m.description)}</small>` : ''}</div>
+          </div></td>
+          <td>${esc(m.category)}</td>
+          <td><strong>${rupiah(m.price)}</strong></td>
+          <td>${m.sortOrder}</td>
+          <td><span class="badge ${m.available ? 'finished' : ''}">${m.available ? 'Tersedia' : 'Habis'}</span></td>
+          <td><div class="datatable-actions">
+            <button class="secondary" type="button" data-edit-menu="${m.id}">Edit</button>
+            <button class="secondary danger-btn" type="button" data-delete-menu="${m.id}">Hapus</button>
+          </div></td>
+        </tr>`).join('') : `<tr><td colspan="6" class="datatable-empty">${resto.menus.length ? 'Tidak ada menu yang cocok dengan pencarian.' : 'Resto Anda belum memiliki menu.'}</td></tr>`;
+
+        pager.innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => i + 1)
+          .map(p => `<button type="button" class="datatable-page${p === menuPage ? ' active' : ''}" data-menu-page="${p}">${p}</button>`).join('') : '';
+      }
 
       const toggleBtn = main.querySelector('#resto-open-toggle');
       toggleBtn.onclick = async () => {
@@ -619,7 +822,66 @@ export function createFoodUI({
         }
       };
 
-      const form = main.querySelector('#menu-form');
+      tbody.onclick = async event => {
+        const editBtn = event.target.closest('[data-edit-menu]');
+        if (editBtn) {
+          openMenuEditor(resto.menus.find(m => m.id === editBtn.dataset.editMenu));
+          return;
+        }
+        const delBtn = event.target.closest('[data-delete-menu]');
+        if (delBtn) {
+          const menu = resto.menus.find(m => m.id === delBtn.dataset.deleteMenu);
+          if (!menu) return;
+          delBtn.disabled = true;
+          try {
+            await api(`/api/food/menus/${menu.id}/delete`, { data: {} });
+            resto.menus = resto.menus.filter(m => m.id !== menu.id);
+            paintMenuTable();
+            notify('Menu dihapus.');
+          } catch (error) {
+            notify(error.message, true);
+            delBtn.disabled = false;
+          }
+        }
+      };
+      pager.onclick = event => {
+        const btn = event.target.closest('[data-menu-page]');
+        if (!btn) return;
+        menuPage = Number(btn.dataset.menuPage);
+        paintMenuTable();
+      };
+      main.querySelector('#menu-table-search').addEventListener('input', e => {
+        menuQuery = e.target.value;
+        menuPage = 1;
+        paintMenuTable();
+      });
+      main.querySelector('#menu-table-size').addEventListener('change', e => {
+        menuPageSize = Number(e.target.value);
+        menuPage = 1;
+        paintMenuTable();
+      });
+      main.querySelector('#open-add-menu').onclick = openAddMenuDialog;
+      paintMenuTable();
+    }
+
+    function openAddMenuDialog() {
+      dialog.innerHTML = `<form id="menu-form">
+        <div class="dialog-heading"><div><p>${esc(resto.name)}</p><h2>Tambah Menu Baru</h2></div><button type="button" class="icon-button" data-close>${icon('close')}</button></div>
+        <div class="field-grid">
+          <label class="field"><span>Nama menu</span><input name="name" placeholder="Contoh: Ayam Geprek Sambal Ijo" maxlength="100" required></label>
+          <label class="field"><span>Kategori menu</span><input name="category" placeholder="Contoh: Makanan Utama" value="Menu Utama" maxlength="60"></label>
+          <label class="field"><span>Harga (Rp)</span><input name="price" type="number" min="100" max="10000000" placeholder="18000" required></label>
+          <label class="field"><span>Urutan tampil</span><input name="sortOrder" type="number" min="0" max="9999" value="0"></label>
+        </div>
+        <label class="field food-desc-field"><span>Deskripsi (opsional)</span><textarea name="description" maxlength="250" placeholder="Contoh: Nasi hangat + ayam krispi + lalapan"></textarea></label>
+        ${foodImageField('Foto menu (opsional)', '', false, 'menu-add-help')}
+        <label class="check-field food-check"><input type="checkbox" name="available" checked> Menu tersedia</label>
+        <p class="form-error" role="alert" hidden></p>
+        <div class="dialog-actions"><button type="button" class="secondary" data-close>Batal</button><button class="primary" type="submit">Tambah menu ${icon('plus', 17)}</button></div>
+      </form>`;
+      const form = dialog.querySelector('#menu-form');
+      dialog.querySelectorAll('[data-close]').forEach(btn => btn.onclick = () => dialog.close());
+      dialog.showModal();
       form.onsubmit = async event => {
         event.preventDefault();
         const button = form.querySelector('[type="submit"]');
@@ -634,6 +896,7 @@ export function createFoodUI({
           const created = await api('/api/food/menus', { data: payload });
           resto.menus.push(created);
           resto.menus.sort((a, b) => a.sortOrder - b.sortOrder);
+          dialog.close();
           paint();
           notify('Menu ditambahkan.');
         } catch (error) {
@@ -642,26 +905,6 @@ export function createFoodUI({
           button.disabled = false;
         }
       };
-
-      main.querySelectorAll('[data-edit-menu]').forEach(btn => {
-        btn.onclick = () => openMenuEditor(resto.menus.find(m => m.id === btn.dataset.editMenu));
-      });
-      main.querySelectorAll('[data-delete-menu]').forEach(btn => {
-        btn.onclick = async () => {
-          const menu = resto.menus.find(m => m.id === btn.dataset.deleteMenu);
-          if (!menu) return;
-          btn.disabled = true;
-          try {
-            await api(`/api/food/menus/${menu.id}/delete`, { data: {} });
-            resto.menus = resto.menus.filter(m => m.id !== menu.id);
-            paint();
-            notify('Menu dihapus.');
-          } catch (error) {
-            notify(error.message, true);
-            btn.disabled = false;
-          }
-        };
-      });
     }
 
     function openMenuEditor(menu) {
@@ -948,7 +1191,7 @@ export function createFoodUI({
 
     transitionView(() => {
       main.innerHTML = `<div class="food-page">
-      <div class="food-topbar-head"><a class="secondary food-back-home" href="#beranda">${icon('back', 17)} Beranda</a><h1>NerapakFood</h1></div>
+      <div class="food-topbar-head"><a class="secondary food-back-home food-back-icon" href="#beranda" aria-label="Kembali ke beranda">${icon('back', 18)}</a><h1>NerapakFood</h1></div>
       ${heroSection()}
       <div class="food-search-wrap">
         <label class="food-searchbar" aria-label="Cari resto atau menu">
@@ -988,7 +1231,7 @@ export function createFoodUI({
     try {
       resto = await api(`/api/food/restaurants/${restaurantId}`);
     } catch (error) {
-      main.innerHTML = `<div class="card empty"><span>${icon('food', 27)}</span><h3>Resto tidak ditemukan</h3><p>${esc(error.message)}</p><a class="secondary" href="#food">Kembali ke NerapakFood</a></div>`;
+      main.innerHTML = `<div class="card empty"><span>${icon('food', 27)}</span><h3>Resto tidak ditemukan</h3><p>${esc(error.message)}</p><a class="secondary food-back-home food-back-icon" href="#food" aria-label="Kembali ke NerapakFood">${icon('back', 18)}</a></div>`;
       return;
     }
     if (!main.isConnected) return;
@@ -999,6 +1242,8 @@ export function createFoodUI({
     let deliveryQuote = null;
     let quoteSeq = 0;
     let deliveryMap;
+    let syncMenuQty = null;
+    let syncCheckoutQty = null;
     let locating = false;
     let submitting = false;
     let mapTarget = false;
@@ -1025,7 +1270,8 @@ export function createFoodUI({
           cart.items.clear();
           cart.note = '';
           cart.items.set(menu.id, { menu, quantity: 1 });
-          paintMenuPage();
+          if (syncMenuQty) syncMenuQty(menu.id);
+          else paintMenuPage();
         };
         return;
       }
@@ -1037,7 +1283,8 @@ export function createFoodUI({
       } else {
         cart.items.set(menu.id, { menu, quantity: 1 });
       }
-      paintMenuPage();
+      if (syncMenuQty) syncMenuQty(menu.id);
+      else paintMenuPage();
     }
 
     function changeQty(menuId, delta) {
@@ -1052,17 +1299,30 @@ export function createFoodUI({
         cart.restaurant = null;
         if (checkoutMode) checkoutMode = false;
       }
-      if (checkoutMode) paintCheckoutPage();
-      else paintMenuPage();
+      if (checkoutMode) {
+        if (syncCheckoutQty) syncCheckoutQty();
+        else paintCheckoutPage();
+      } else if (syncMenuQty) {
+        syncMenuQty(menuId);
+      } else {
+        paintMenuPage();
+      }
     }
 
     function paintMenuPage() {
       cleanup();
+      syncCheckoutQty = null;
+      document.title = `${resto.name} · NerapakFood · NerapakYou`;
+      const menuControl = (m, qty) => !m.available || !resto.open ? '' : qty ? `<div class="food-qty-stepper">
+        <button type="button" data-qty-dec="${m.id}" aria-label="Kurangi ${esc(m.name)}">−</button>
+        <span>${qty}</span>
+        <button type="button" data-qty-inc="${m.id}" aria-label="Tambah ${esc(m.name)}">+</button>
+      </div>` : `<button type="button" class="primary food-add-btn" data-add-menu="${m.id}">Tambah</button>`;
       const { count, subtotal } = cartTotals(resto);
       const visibleMenus = resto.menus.filter(m => selectedCategory === 'Semua' || m.category === selectedCategory);
 
       main.innerHTML = `<div class="food-detail-page${count ? ' has-food-cart' : ''}">
-        <div class="food-topbar-head"><a class="secondary food-back-home" href="#food">${icon('back', 17)} NerapakFood</a></div>
+        <div class="food-topbar-head"><a class="secondary food-back-home food-back-icon" href="#food" aria-label="Kembali ke NerapakFood">${icon('back', 18)}</a></div>
         <section class="card food-resto-header">
           ${resto.hasPhoto ? `<img class="food-resto-cover" src="${restaurantImageSrc(resto)}" alt="${esc(resto.name)}">` : ''}
           <div class="food-resto-meta">
@@ -1084,36 +1344,54 @@ export function createFoodUI({
               <div class="food-menu-info">
                 <strong>${esc(m.name)}</strong>
                 ${m.description ? `<p>${esc(m.description)}</p>` : ''}
-                <div class="food-menu-footer">
+                <div class="food-menu-footer" data-menu-footer="${m.id}">
                   <strong class="food-menu-price">${rupiah(m.price)}</strong>
-                  ${!m.available || !resto.open ? '' : qty ? `<div class="food-qty-stepper">
-                    <button type="button" data-qty-dec="${m.id}" aria-label="Kurangi ${esc(m.name)}">−</button>
-                    <span>${qty}</span>
-                    <button type="button" data-qty-inc="${m.id}" aria-label="Tambah ${esc(m.name)}">+</button>
-                  </div>` : `<button type="button" class="primary food-add-btn" data-add-menu="${m.id}">Tambah</button>`}
+                  ${menuControl(m, qty)}
                 </div>
               </div>
             </article>`;
           }).join('') : `<div class="card empty"><span>${icon('food', 27)}</span><h3>Belum ada menu</h3><p>Resto ini belum memiliki menu yang tersedia.</p></div>`}
         </div>
-        ${count ? `<div class="food-cart-bar">
+        <div class="food-cart-bar"${count ? '' : ' hidden'}>
           <div><small>${count} item · ${esc(resto.name)}</small><strong>${rupiah(subtotal)}</strong></div>
           <button type="button" class="primary" id="food-go-checkout">Lanjut pesan ${icon('arrow', 17)}</button>
-        </div>` : ''}
+        </div>
       </div>`;
+
+      const detailPage = main.querySelector('.food-detail-page');
+      const menuList = main.querySelector('.food-menu-list');
+      const cartBar = main.querySelector('.food-cart-bar');
+      syncMenuQty = menuId => {
+        if (!detailPage.isConnected) return;
+        const next = cartTotals(resto);
+        detailPage.classList.toggle('has-food-cart', next.count > 0);
+        cartBar.hidden = !next.count;
+        cartBar.querySelector('small').textContent = `${next.count} item · ${resto.name}`;
+        cartBar.querySelector('strong').textContent = rupiah(next.subtotal);
+        const footer = menuList.querySelector(`[data-menu-footer="${menuId}"]`);
+        const menu = resto.menus.find(m => m.id === menuId);
+        if (!footer || !menu) return;
+        const qty = cart.restaurantId === resto.id ? (cart.items.get(menuId)?.quantity ?? 0) : 0;
+        const countEl = footer.querySelector('.food-qty-stepper span');
+        if (qty > 0 && countEl) {
+          countEl.textContent = String(qty);
+        } else {
+          footer.querySelector('.food-qty-stepper, .food-add-btn')?.remove();
+          footer.insertAdjacentHTML('beforeend', menuControl(menu, qty));
+        }
+      };
 
       main.querySelectorAll('[data-cat]').forEach(btn => {
         btn.onclick = () => { selectedCategory = btn.dataset.cat; paintMenuPage(); };
       });
-      main.querySelectorAll('[data-add-menu]').forEach(btn => {
-        btn.onclick = () => addMenu(resto.menus.find(m => m.id === btn.dataset.addMenu));
-      });
-      main.querySelectorAll('[data-qty-dec]').forEach(btn => {
-        btn.onclick = () => changeQty(btn.dataset.qtyDec, -1);
-      });
-      main.querySelectorAll('[data-qty-inc]').forEach(btn => {
-        btn.onclick = () => changeQty(btn.dataset.qtyInc, 1);
-      });
+      menuList.onclick = event => {
+        const addBtn = event.target.closest('[data-add-menu]');
+        if (addBtn) { addMenu(resto.menus.find(m => m.id === addBtn.dataset.addMenu)); return; }
+        const decBtn = event.target.closest('[data-qty-dec]');
+        if (decBtn) { changeQty(decBtn.dataset.qtyDec, -1); return; }
+        const incBtn = event.target.closest('[data-qty-inc]');
+        if (incBtn) changeQty(incBtn.dataset.qtyInc, 1);
+      };
       main.querySelector('#food-go-checkout')?.addEventListener('click', () => {
         checkoutMode = true;
         transitionView(paintCheckoutPage);
@@ -1122,17 +1400,19 @@ export function createFoodUI({
 
     function paintCheckoutPage() {
       cleanup();
+      syncMenuQty = null;
+      document.title = `Checkout · ${resto.name} · NerapakFood · NerapakYou`;
       const config = getConfig();
-      const { entries, subtotal } = cartTotals(resto);
+      let { entries, subtotal } = cartTotals(resto);
       const fromPoint = { lat: resto.lat, lon: resto.lon, name: resto.name, address: resto.address };
 
       main.innerHTML = `<div class="food-checkout-page">
-        <div class="food-topbar-head"><button type="button" class="secondary food-back-home" id="food-back-menu">${icon('back', 17)} Kembali ke menu</button><h1>Checkout NerapakFood</h1></div>
+        <div class="food-topbar-head"><button type="button" class="secondary food-back-home food-back-icon" id="food-back-menu" aria-label="Kembali ke menu">${icon('back', 18)}</button><h1>Checkout NerapakFood</h1></div>
         <form id="food-checkout-form" class="booking-form">
           <section class="card">
-            <header class="card-title"><span class="card-icon">${icon('food', 19)}</span><div><h2>Pesanan dari ${esc(resto.name)}</h2><p>${esc(resto.address)}</p></div></header>
+            <header class="card-title"><span class="card-icon">${icon('food', 19)}</span><div><h2>${esc(resto.name)}</h2><p>${esc(resto.address)}</p></div></header>
             <div class="food-checkout-items">
-              ${entries.map(({ menu, quantity }) => `<div class="food-checkout-item">
+              ${entries.map(({ menu, quantity }) => `<div class="food-checkout-item" data-checkout-item="${menu.id}">
                 <div><strong>${esc(menu.name)}</strong><small>${rupiah(menu.price)} × ${quantity}</small></div>
                 <div class="food-qty-stepper">
                   <button type="button" data-qty-dec="${menu.id}" aria-label="Kurangi ${esc(menu.name)}">−</button>
@@ -1177,8 +1457,15 @@ export function createFoodUI({
 
           <section class="card summary">
             <div class="summary-head"><h2>Ringkasan pembayaran</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
+            <div class="coupon-box">
+              <div class="coupon-input-row">
+                <input id="food-coupon-code" type="text" placeholder="Kode kupon (opsional)" maxlength="32" autocomplete="off">
+                <button type="button" class="secondary" id="food-apply-coupon">Pakai</button>
+              </div>
+              <p class="coupon-feedback" id="food-coupon-status" hidden></p>
+            </div>
             <div id="food-quote-summary"></div>
-            <div class="payment-note">${icon('cash', 17)} <span>Bayar tunai ke kurir saat makanan tiba di tujuan.</span></div>
+            <div class="payment-note">${icon('cash', 17)} <span>Bayar tunai ke driver saat makanan tiba di tujuan.</span></div>
             <button type="submit" id="food-submit-order" class="primary wide tracking-book-button" disabled>Pesan makanan ${icon('arrow', 18)}</button>
           </section>
         </form>
@@ -1199,6 +1486,54 @@ export function createFoodUI({
       const gpsBtn = main.querySelector('#food-gps-btn');
       const submitBtn = main.querySelector('#food-submit-order');
       const quotePanel = main.querySelector('#food-quote-summary');
+      const couponInput = main.querySelector('#food-coupon-code');
+      const couponBtn = main.querySelector('#food-apply-coupon');
+      const couponStatus = main.querySelector('#food-coupon-status');
+      let appliedCoupon = null;
+
+      function paintFoodCoupon(message = '', isError = false) {
+        couponStatus.hidden = !message;
+        couponStatus.className = `coupon-feedback${isError ? ' is-error' : appliedCoupon ? ' is-valid' : ''}`;
+        couponStatus.innerHTML = message ? `<span>${esc(message)}</span>${appliedCoupon ? ' <button type="button" class="text-button" id="food-remove-coupon">Hapus</button>' : ''}` : '';
+        couponStatus.querySelector('#food-remove-coupon')?.addEventListener('click', () => {
+          appliedCoupon = null;
+          couponInput.value = '';
+          paintFoodCoupon();
+          updateQuoteView();
+        });
+      }
+
+      async function applyFoodCoupon() {
+        const code = couponInput.value.trim().toUpperCase();
+        if (!code) {
+          appliedCoupon = null;
+          paintFoodCoupon();
+          updateQuoteView();
+          return;
+        }
+        if (!deliveryQuote) {
+          paintFoodCoupon('Pilih lokasi pengantaran terlebih dahulu.', true);
+          return;
+        }
+        couponBtn.disabled = true;
+        try {
+          const checked = await api('/api/coupons/check', {
+            data: { code, quoteId: deliveryQuote.id, restaurantId: resto.id, items: entries.map(e => ({ menuId: e.menu.id, quantity: e.quantity })) }
+          });
+          appliedCoupon = checked;
+          couponInput.value = checked.code;
+          paintFoodCoupon(`Kupon ${checked.code} dipakai (−${rupiah(checked.discountAmount)})`);
+          updateQuoteView();
+        } catch (error) {
+          appliedCoupon = null;
+          paintFoodCoupon(error.message, true);
+          updateQuoteView();
+        } finally {
+          couponBtn.disabled = false;
+        }
+      }
+      couponBtn.onclick = applyFoodCoupon;
+      couponInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); void applyFoodCoupon(); } });
 
       form.addEventListener('input', e => {
         if (e.target.name === 'note') orderNote = cart.note = e.target.value;
@@ -1209,11 +1544,24 @@ export function createFoodUI({
 
       function updateQuoteView(msg = '') {
         const deliveryFee = deliveryQuote?.total ?? null;
-        const grandTotal = deliveryFee !== null ? subtotal + deliveryFee : null;
+        const grossTotal = deliveryFee !== null ? subtotal + deliveryFee : null;
+        let discount = 0;
+        if (deliveryQuote && appliedCoupon) {
+          const target = appliedCoupon.scope === 'service_fee' ? deliveryFee : grossTotal;
+          discount = appliedCoupon.discountType === 'percent'
+            ? Math.round(target * appliedCoupon.discountValue / 100)
+            : appliedCoupon.discountValue;
+          if (appliedCoupon.discountType === 'percent' && appliedCoupon.maxDiscount !== null) {
+            discount = Math.min(discount, appliedCoupon.maxDiscount);
+          }
+          discount = Math.max(0, Math.min(target, discount));
+        }
+        const grandTotal = grossTotal !== null ? Math.max(0, grossTotal - discount) : null;
         quotePanel.classList.toggle('has-quote', Boolean(deliveryQuote));
         quotePanel.innerHTML = `<div class="quote-row"><span>Subtotal makanan</span><strong>${rupiah(subtotal)}</strong></div>
           <div class="quote-row"><span>Ongkos kirim${deliveryQuote ? ` (${km(deliveryQuote.meters)})` : ''}</span><strong>${deliveryFee !== null ? rupiah(deliveryFee) : '—'}</strong></div>
-          <div class="quote-row total"><span>Total bayar</span><strong>${grandTotal !== null ? rupiah(grandTotal) : '—'}</strong></div>
+          ${discount > 0 ? `<div class="quote-row coupon-discount-row"><span>Potongan kupon (${esc(appliedCoupon.code)})</span><strong>−${rupiah(discount)}</strong></div>` : ''}
+          <div class="quote-row total"><span>Total bayar</span><strong>${grandTotal !== null ? (grandTotal === 0 ? 'Gratis (Rp0)' : rupiah(grandTotal)) : '—'}</strong></div>
           ${msg ? `<div class="quote-hint" aria-live="polite">${esc(msg)}</div>` : !config.routing ? '<div class="quote-hint">Demo · estimasi jarak garis lurus</div>' : ''}`;
         submitBtn.disabled = !deliveryQuote || locating || submitting;
       }
@@ -1226,6 +1574,20 @@ export function createFoodUI({
       activeCleanup = () => deliveryMap.destroy();
       deliveryMap.update({ from: fromPoint, to: deliveryPoint }, deliveryQuote, true);
       updateQuoteView();
+      syncCheckoutQty = () => {
+        if (!form.isConnected) return;
+        const next = cartTotals(resto);
+        entries = next.entries;
+        subtotal = next.subtotal;
+        const byId = new Map(entries.map(item => [item.menu.id, item]));
+        form.querySelectorAll('[data-checkout-item]').forEach(row => {
+          const item = byId.get(row.dataset.checkoutItem);
+          if (!item) { row.remove(); return; }
+          row.querySelector('small').textContent = `${rupiah(item.menu.price)} × ${item.quantity}`;
+          row.querySelector('.food-qty-stepper span').textContent = String(item.quantity);
+        });
+        updateQuoteView();
+      };
 
       async function calcDeliveryQuote(fit = true) {
         const seq = ++quoteSeq;
@@ -1346,6 +1708,18 @@ export function createFoodUI({
           updateQuoteView();
         }, { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 });
       };
+      if (!deliveryPoint && navigator.geolocation && window.isSecureContext) {
+        const startAutoGps = () => {
+          if (form.isConnected && !deliveryPoint && !locating && !toInput.value) gpsBtn.onclick();
+        };
+        if (navigator.permissions?.query) {
+          void navigator.permissions.query({ name: 'geolocation' })
+            .then(permission => { if (permission.state !== 'denied') startAutoGps(); })
+            .catch(startAutoGps);
+        } else {
+          startAutoGps();
+        }
+      }
 
       main.querySelector('#food-map-pick').onclick = () => {
         mapTarget = true;
@@ -1367,7 +1741,8 @@ export function createFoodUI({
               items: entries.map(e => ({ menuId: e.menu.id, quantity: e.quantity })),
               recipient: { name: recipientName, phone: recipientPhone },
               destinationNote,
-              note: orderNote
+              note: orderNote,
+              couponCode: appliedCoupon?.code || ''
             }
           });
           cart.restaurantId = null;
@@ -1379,6 +1754,8 @@ export function createFoodUI({
           if (form.isConnected) openOrderTracking(result, submitBtn);
         } catch (error) {
           if (error.status === 409) {
+            appliedCoupon = null;
+            paintFoodCoupon();
             deliveryQuote = null;
             void calcDeliveryQuote(false);
           }
@@ -1401,7 +1778,8 @@ export function createFoodUI({
       <div class="food-order-subtotals">
         <div><span>Subtotal makanan</span><span>${rupiah(order.foodSubtotal ?? 0)}</span></div>
         <div><span>Ongkos kirim</span><span>${rupiah(order.deliveryFee ?? 0)}</span></div>
-        <div class="food-order-total"><span>Total</span><strong>${rupiah((order.foodSubtotal ?? 0) + (order.deliveryFee ?? 0))}</strong></div>
+        ${order.coupon ? `<div><span>Kupon (${esc(order.coupon.code)})</span><span>−${rupiah(order.coupon.discountAmount)}</span></div>` : ''}
+        <div class="food-order-total"><span>Total</span><strong>${rupiah(order.total ?? ((order.foodSubtotal ?? 0) + (order.deliveryFee ?? 0)))}</strong></div>
       </div>
     </div>`;
   }

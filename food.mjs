@@ -67,8 +67,34 @@ export function createFood(db, fail, { field, coordinates, auth }) {
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS food_banners_order ON food_banners(active, sort_order, created_at);`);
+  {
+    const restoCols = db.prepare('PRAGMA table_info(restaurants)').all().map(c => c.name);
+    if (!restoCols.includes('contract_expires_at')) db.exec('ALTER TABLE restaurants ADD COLUMN contract_expires_at TEXT');
+  }
 
   const now = () => new Date().toISOString();
+  const contractDays = { '3d': 3, '7d': 7, '30d': 30, '365d': 365 };
+
+  function resolveContractExpiry(input, currentExpiresAt = null, isUpdate = false) {
+    const duration = input.contractDuration;
+    if (duration === undefined || duration === null || duration === '' || duration === 'keep') {
+      return isUpdate ? currentExpiresAt : null;
+    }
+    if (duration === 'unlimited') return null;
+    if (Object.hasOwn(contractDays, duration)) {
+      const currentMs = currentExpiresAt ? Date.parse(currentExpiresAt) : 0;
+      const baseMs = isUpdate && Number.isFinite(currentMs) && currentMs > Date.now() ? currentMs : Date.now();
+      return new Date(baseMs + contractDays[duration] * 86_400_000).toISOString();
+    }
+    if (duration === 'custom') {
+      const dateStr = typeof input.contractCustomDate === 'string' ? input.contractCustomDate.trim() : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) fail(400, 'Pilih tanggal berakhir kerja sama yang valid.');
+      const ms = Date.parse(`${dateStr}T23:59:59.999+07:00`);
+      if (!Number.isFinite(ms) || ms <= Date.now()) fail(400, 'Tanggal berakhir kerja sama harus minimal hari ini.');
+      return new Date(ms).toISOString();
+    }
+    fail(400, 'Pilihan durasi kerja sama tidak valid.');
+  }
 
   function validatedImage(value, required = false) {
     const parsed = parseImage(value, required);
@@ -114,6 +140,8 @@ export function createFood(db, fail, { field, coordinates, auth }) {
     open: Boolean(row.open),
     hasPhoto: Boolean(row.has_photo),
     imageVersion: row.image_version,
+    contractExpiresAt: row.contract_expires_at || null,
+    contractActive: !row.contract_expires_at || Date.parse(row.contract_expires_at) > Date.now(),
     menuCount: row.menu_count ?? undefined,
     ...(includeUsername ? { username: row.username || null } : {}),
     createdAt: row.created_at
@@ -194,7 +222,7 @@ export function createFood(db, fail, { field, coordinates, auth }) {
 
     listRestaurants(includeUsername = false) {
       return db.prepare(`SELECT r.id, r.name, r.category, r.address, r.lat, r.lon, r.phone, r.open,
-        r.image IS NOT NULL AS has_photo, r.image_version, r.created_at,
+        r.image IS NOT NULL AS has_photo, r.image_version, r.contract_expires_at, r.created_at,
         (SELECT COUNT(*) FROM restaurant_menus AS m WHERE m.restaurant_id = r.id) AS menu_count
         ${includeUsername ? ", (SELECT u.username FROM users AS u WHERE u.restaurant_id = r.id AND u.role = 'resto' LIMIT 1) AS username" : ''}
         FROM restaurants AS r ORDER BY r.open DESC, r.created_at DESC`).all().map(row => mapRestaurant(row, includeUsername));
@@ -214,13 +242,14 @@ export function createFood(db, fail, { field, coordinates, auth }) {
       const phone = phoneOf(input.phone);
       const open = input.open === false ? 0 : 1;
       const image = validatedImage(input.image);
+      const contractExpiresAt = resolveContractExpiry(input, null, false);
       const creds = await auth.prepareRestoCredentials(input, true);
       const id = `RS-${randomUUID().split('-')[0].toUpperCase()}`;
       db.exec('BEGIN IMMEDIATE');
       try {
-        db.prepare(`INSERT INTO restaurants (id, name, category, address, lat, lon, phone, open, image_type, image, image_version, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(id, name, category, address, lat, lon, phone, open, image.type, image.bytes, image.bytes ? 1 : 0, now());
+        db.prepare(`INSERT INTO restaurants (id, name, category, address, lat, lon, phone, open, image_type, image, image_version, contract_expires_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(id, name, category, address, lat, lon, phone, open, image.type, image.bytes, image.bytes ? 1 : 0, contractExpiresAt, now());
         const username = auth.insertRestoAccount(creds, name, id);
         db.exec('COMMIT');
         return { ...this.getRestaurant(id), username };
@@ -231,7 +260,7 @@ export function createFood(db, fail, { field, coordinates, auth }) {
     },
 
     async updateRestaurant(id, input) {
-      const current = db.prepare('SELECT id FROM restaurants WHERE id = ?').get(id);
+      const current = db.prepare('SELECT id, contract_expires_at FROM restaurants WHERE id = ?').get(id);
       if (!current) fail(404, 'Resto tidak ditemukan.');
       const name = field(input.name, 'Nama resto', 120);
       const category = field(input.category, 'Kategori resto', 60);
@@ -241,16 +270,18 @@ export function createFood(db, fail, { field, coordinates, auth }) {
       const open = input.open === false ? 0 : 1;
       const changeImage = Object.hasOwn(input, 'image');
       const image = changeImage ? validatedImage(input.image) : { type: null, bytes: null };
+      const contractExpiresAt = resolveContractExpiry(input, current.contract_expires_at, true);
       const hasPassword = typeof input.password === 'string' && input.password.length > 0;
       const passwordHash = hasPassword ? await auth.preparePasswordHash(input.password) : null;
       db.exec('BEGIN IMMEDIATE');
       try {
         db.prepare(`UPDATE restaurants SET name = ?, category = ?, address = ?, lat = ?, lon = ?, phone = ?, open = ?,
+          contract_expires_at = ?,
           image_type = CASE WHEN ? THEN ? ELSE image_type END,
           image = CASE WHEN ? THEN ? ELSE image END,
           image_version = CASE WHEN ? THEN image_version + 1 ELSE image_version END
           WHERE id = ?`)
-          .run(name, category, address, lat, lon, phone, open, Number(changeImage), image.type, Number(changeImage), image.bytes, Number(changeImage), id);
+          .run(name, category, address, lat, lon, phone, open, contractExpiresAt, Number(changeImage), image.type, Number(changeImage), image.bytes, Number(changeImage), id);
         auth.updateRestoAccount(id, name, passwordHash);
         db.exec('COMMIT');
         const username = db.prepare("SELECT username FROM users WHERE restaurant_id = ? AND role = 'resto' LIMIT 1").get(id)?.username || null;
@@ -283,7 +314,7 @@ export function createFood(db, fail, { field, coordinates, auth }) {
 
     getRestaurant(id, availableOnly = false) {
       const row = db.prepare(`SELECT id, name, category, address, lat, lon, phone, open,
-        image IS NOT NULL AS has_photo, image_version, created_at FROM restaurants WHERE id = ?`).get(id);
+        image IS NOT NULL AS has_photo, image_version, contract_expires_at, created_at FROM restaurants WHERE id = ?`).get(id);
       if (!row) fail(404, 'Resto tidak ditemukan.');
       const menus = db.prepare(`SELECT id, restaurant_id, name, description, category, price, available,
         image IS NOT NULL AS has_photo, image_version, sort_order, created_at
@@ -350,7 +381,7 @@ export function createFood(db, fail, { field, coordinates, auth }) {
     catalog(query = '') {
       const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
       const banners = this.listBanners(true);
-      const restaurants = this.listRestaurants();
+      const restaurants = this.listRestaurants().filter(r => r.contractActive);
       const allMenus = db.prepare(`SELECT id, restaurant_id, name, description, category, price, available,
         image IS NOT NULL AS has_photo, image_version, sort_order, created_at
         FROM restaurant_menus WHERE available = 1 ORDER BY sort_order ASC, created_at ASC`).all().map(mapMenu);
@@ -375,8 +406,11 @@ export function createFood(db, fail, { field, coordinates, auth }) {
     },
 
     prepareOrder(restaurantId, itemsInput) {
-      const resto = db.prepare('SELECT id, name, address, lat, lon, phone, open FROM restaurants WHERE id = ?').get(restaurantId);
+      const resto = db.prepare('SELECT id, name, address, lat, lon, phone, open, contract_expires_at FROM restaurants WHERE id = ?').get(restaurantId);
       if (!resto) fail(404, 'Resto tidak ditemukan.');
+      if (resto.contract_expires_at && Date.parse(resto.contract_expires_at) <= Date.now()) {
+        fail(409, 'Masa kerja sama resto telah berakhir.');
+      }
       if (!resto.open) fail(409, 'Resto sedang tutup. Pilih resto lain.');
       if (!Array.isArray(itemsInput) || !itemsInput.length || itemsInput.length > 30) {
         fail(400, 'Pilih minimal 1 menu untuk dipesan.');

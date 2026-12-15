@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { passwordPolicy } from './public/portals.js';
 
@@ -37,13 +37,51 @@ export function createAuth(db, fail) {
   const byEmail = db.prepare('SELECT id, name, email, role, password_hash, online, phone, username, restaurant_id AS restaurantId FROM users WHERE email = ?');
   const byUsername = db.prepare('SELECT id, name, email, role, password_hash, online, phone, username, restaurant_id AS restaurantId FROM users WHERE username = ?');
   const attempts = new Map();
+  const captchas = new Map();
+  const captchaChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  function issueCaptcha() {
+    const now = Date.now();
+    for (const [id, entry] of captchas) if (entry.expiresAt <= now) captchas.delete(id);
+    if (captchas.size >= 500) captchas.delete(captchas.keys().next().value);
+    let code = '';
+    for (let i = 0; i < 5; i++) code += captchaChars[randomInt(captchaChars.length)];
+    const id = randomUUID();
+    captchas.set(id, { code, expiresAt: now + 5 * 60_000 });
+    const palette = ['#4f2fa3', '#31235b', '#6d3fd8', '#1f5e52', '#7c2d12'];
+    const letters = [...code].map((ch, i) => {
+      const x = 22 + i * 29 + randomInt(-2, 3);
+      const y = 33 + randomInt(-4, 5);
+      const rot = randomInt(-16, 17);
+      const color = palette[randomInt(palette.length)];
+      return `<text x="${x}" y="${y}" fill="${color}" font-family="ui-monospace,Consolas,monospace" font-size="24" font-weight="800" transform="rotate(${rot} ${x} ${y})">${ch}</text>`;
+    }).join('');
+    const line1 = `M8 ${randomInt(12, 36)} Q 85 ${randomInt(4, 44)} 162 ${randomInt(12, 36)}`;
+    const line2 = `M10 ${randomInt(10, 38)} Q 90 ${randomInt(4, 44)} 160 ${randomInt(10, 38)}`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 170 48" width="170" height="48" role="img" aria-label="Kode verifikasi captcha">
+      <rect width="170" height="48" rx="9" fill="#f5f1ff"/>
+      <path d="${line1}" stroke="#c9b8f5" stroke-width="2" fill="none"/>
+      <path d="${line2}" stroke="#b9a4ef" stroke-width="1.5" fill="none"/>
+      ${letters}
+    </svg>`;
+    return { id, svg };
+  }
+
+  function verifyCaptcha(id, answer) {
+    const entry = typeof id === 'string' ? captchas.get(id) : null;
+    if (typeof id === 'string') captchas.delete(id);
+    const cleaned = typeof answer === 'string' ? answer.trim().toUpperCase() : '';
+    if (!entry || entry.expiresAt <= Date.now() || !cleaned || cleaned !== entry.code) {
+      fail(400, 'Kode captcha salah atau kedaluwarsa. Coba lagi.');
+    }
+  }
 
   function limit(req, endpoint, identity = req.socket.remoteAddress) {
     const time = Date.now();
     for (const [key, attempt] of attempts) if (attempt.until <= time) attempts.delete(key);
     const key = `${endpoint}:${identity}`;
     const attempt = attempts.get(key) ?? { count: 0, until: time + 60_000 };
-    if (attempt.count >= (endpoint === 'login' ? 15 : 8)) fail(429, 'Terlalu banyak percobaan. Tunggu satu menit.');
+    if (attempt.count >= (endpoint === 'login' ? 25 : 8)) fail(429, 'Terlalu banyak percobaan. Tunggu satu menit.');
     attempt.count++;
     attempts.set(key, attempt);
   }
@@ -172,20 +210,33 @@ export function createAuth(db, fail) {
     },
     getCourierPhoto(id) {
       const image = db.prepare("SELECT photo_type AS type, photo AS bytes FROM users WHERE id = ? AND role = 'kurir'").get(id);
-      if (!image?.bytes) fail(404, 'Foto kurir tidak ditemukan.');
+      if (!image?.bytes) fail(404, 'Foto driver tidak ditemukan.');
       return image;
     },
-    updateCourier(id, input) {
+    async updateCourier(id, input) {
       const phone = mobileOf(input.phone);
       const { plateNumber, motorcycleType } = courierDetails(input);
       const photo = courierPhoto(input.photo);
       const changePhoto = Number(Object.hasOwn(input, 'photo'));
+      const hasPassword = typeof input.password === 'string' && input.password.length > 0;
+      const passwordHash = hasPassword ? await encodePassword(newPasswordOf(input.password)) : null;
       const courier = db.prepare(`UPDATE users SET phone = ?, plate_number = ?, motorcycle_type = ?,
-        photo_type = CASE WHEN ? THEN ? ELSE photo_type END, photo = CASE WHEN ? THEN ? ELSE photo END
+        photo_type = CASE WHEN ? THEN ? ELSE photo_type END, photo = CASE WHEN ? THEN ? ELSE photo END,
+        password_hash = COALESCE(?, password_hash)
         WHERE id = ? AND role = 'kurir' RETURNING ${courierFields}`)
-        .get(phone, plateNumber, motorcycleType, changePhoto, photo.type, changePhoto, photo.bytes, id);
-      if (!courier) fail(404, 'Akun kurir tidak ditemukan.');
+        .get(phone, plateNumber, motorcycleType, changePhoto, photo.type, changePhoto, photo.bytes, passwordHash, id);
+      if (!courier) fail(404, 'Akun driver tidak ditemukan.');
+      if (passwordHash) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
       return publicCourier(courier);
+    },
+    listCustomers() {
+      return db.prepare("SELECT id, name, email, phone FROM users WHERE role = 'pemesan' ORDER BY name, email").all();
+    },
+    async resetCustomerPassword(id, password) {
+      const passwordHash = await encodePassword(newPasswordOf(password));
+      const updated = db.prepare("UPDATE users SET password_hash = ? WHERE id = ? AND role = 'pemesan'").run(passwordHash, id);
+      if (!updated.changes) fail(404, 'Akun pemesan tidak ditemukan.');
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
     },
     updateCustomerProfile(id, input) {
       const name = nameOf(input.name);
@@ -200,7 +251,7 @@ export function createAuth(db, fail) {
       const phone = mobileOf(value);
       const courier = db.prepare(`UPDATE users SET phone = ? WHERE id = ? AND role = 'kurir'
         RETURNING id, name, email, role, phone, online`).get(phone, id);
-      if (!courier) fail(404, 'Akun kurir tidak ditemukan.');
+      if (!courier) fail(404, 'Akun driver tidak ditemukan.');
       return publicUser(courier);
     },
     async prepareRestoCredentials(input, requirePassword = true) {
@@ -235,10 +286,15 @@ export function createAuth(db, fail) {
     },
     register(req, res, portal, input) {
       limit(req, 'register');
+      if (Object.hasOwn(input, 'confirmPassword') && input.confirmPassword !== input.password) {
+        fail(400, 'Ulangi masukkan kata sandi.');
+      }
       return add(input, 'pemesan').then(user => start(req, res, portal, user));
     },
+    issueCaptcha,
     async login(req, res, portal, input) {
       limit(req, 'login');
+      if (portal.role === 'admin') verifyCaptcha(input.captchaId, input.captchaAnswer);
       const password = input.password;
       if (typeof password !== 'string' || password.length > passwordPolicy.existingMaxLength) fail(400, 'Kata sandi tidak valid.');
       if (portal.role === 'resto') {
@@ -262,6 +318,7 @@ export function createAuth(db, fail) {
     },
     async changePassword(req, res, portal, session, input, revokeSubscriptions) {
       const { user, tokenHash } = session;
+      verifyCaptcha(input.captchaId, input.captchaAnswer);
       const { currentPassword, confirmPassword } = input;
       if (typeof currentPassword !== 'string' || !currentPassword || currentPassword.length > passwordPolicy.existingMaxLength) {
         fail(400, 'Masukkan kata sandi saat ini.');
@@ -279,14 +336,13 @@ export function createAuth(db, fail) {
         const updated = db.prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
           .run(replacement, user.id, account.password_hash);
         if (!updated.changes) fail(409, 'Kata sandi sudah berubah. Silakan masuk kembali.');
-        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+        db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(user.id, tokenHash);
         revokeSubscriptions();
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
       }
-      setCookie(req, res, portal, '', 0);
     },
     clear,
     current

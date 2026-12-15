@@ -1,0 +1,3 @@
+1. tambahkan pelacakan posisi kurir secara real time di peta pada detail pesanan pemesan, supaya pemesan bisa melihat kurir sedang menuju titik jemput atau tujuan
+2. untuk NerapakRide, bagaimana alur pemesanan ojek penumpang dari pemesan sampai driver menyelesaikan perjalanan? apakah bisa pakai akun driver yang sama dengan kirim barang? saya ingin bahas dulu sebelum dibuatkan
+3. tambahkan zoom dengan cubit dua jari pada peta pengiriman di HP, tetap dengan rasio 1:1

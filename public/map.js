@@ -1,5 +1,5 @@
 const tileSize = 256;
-const center = { lat: -6.1848, lon: 106.8234 };
+const center = { lat: 0.8575, lon: 112.925 };
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const wrapOffset = (offset, width) => ((offset + width * 1.5) % width) - width / 2;
 function project({ lat, lon }, zoom) {
@@ -68,7 +68,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker, f
     pins.append(pin);
     return [kind, pin];
   }));
-  let zoom = initialView?.zoom ?? 15;
+  let zoom = initialView?.zoom ?? 17;
   let focus = initialView?.focus ?? center;
   let points = {};
   let route = [];
@@ -185,7 +185,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker, f
     const horizontal = Math.max(1, root.clientWidth / 2 - Math.min(42, root.clientWidth / 4));
     const vertical = Math.max(1, root.clientHeight / 2 - Math.min(60, root.clientHeight / 4));
     const fitZoom = Math.log2(Math.min(horizontal / dxMax, vertical / dyMax));
-    const targetZoom = clamp(Math.floor(fitZoom * 4) / 4, 1, 17);
+    const targetZoom = clamp(Math.floor(fitZoom * 4) / 4, 1, 18);
     if (!force && cameraTarget?.lat === position.lat && cameraTarget?.lon === position.lon && cameraZoom === targetZoom) return;
     const firstFix = !cameraTarget;
     cameraTarget = position;
@@ -346,7 +346,7 @@ export function createMap(root, { tileKey, onPoint, onMovePoint, driverMarker, f
           const ys = projected.map(p => p.y);
           const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
           focus = unproject((minX + maxX) / 2, (minY + maxY) / 2, 0);
-          zoom = list.length === 1 ? 15 : clamp(Math.floor(Math.log2(Math.min(Math.max(100, root.clientWidth - 110) / (maxX - minX), Math.max(100, root.clientHeight - 130) / (maxY - minY)))), 4, 17);
+          zoom = list.length === 1 ? 17 : clamp(Math.floor(Math.log2(Math.min(Math.max(100, root.clientWidth - 110) / (maxX - minX), Math.max(100, root.clientHeight - 130) / (maxY - minY)))), 4, 18);
         }
       }
       followPosition();

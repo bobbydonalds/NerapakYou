@@ -57,14 +57,18 @@ export function createCustomerPush(db, fail, deliver = sendNotification) {
   let running = false;
 
   async function sendJob(job) {
-    const entry = db.prepare(`SELECT s.endpoint, s.p256dh, s.auth, o.id AS orderId FROM web_push_outbox AS q
+    const entry = db.prepare(`SELECT s.endpoint, s.p256dh, s.auth, o.id AS orderId, m.text AS text, u.name AS driverName
+      FROM web_push_outbox AS q
       JOIN web_push_subscriptions AS s ON s.id = q.subscription_id
       JOIN order_messages AS m ON m.id = q.message_id
       JOIN orders AS o ON o.id = m.order_id AND o.owner_id = s.user_id AND o.courier_id = m.courier_id
+      LEFT JOIN users AS u ON u.id = m.courier_id
       WHERE q.id = ?`).get(job.id);
     try {
       if (entry) {
-        const payload = JSON.stringify({ orderId: entry.orderId });
+        const driverFirstName = typeof entry.driverName === 'string' ? entry.driverName.trim().split(/\s+/)[0] : '';
+        const text = typeof entry.text === 'string' ? entry.text.slice(0, 240) : '';
+        const payload = JSON.stringify({ orderId: entry.orderId, driverFirstName, text });
         const ttl = Math.max(1, Math.ceil((job.expires_at - Date.now()) / 1000));
         await deliver({ endpoint: entry.endpoint, keys: { p256dh: entry.p256dh, auth: entry.auth } }, payload,
           { vapidDetails, TTL: ttl, urgency: 'high', topic: entry.orderId, timeout: 10_000 });
@@ -115,6 +119,9 @@ export function createCustomerPush(db, fail, deliver = sendNotification) {
     },
     dropUserSubscriptions(userId) {
       db.prepare('DELETE FROM web_push_subscriptions WHERE user_id = ?').run(userId);
+    },
+    dropOtherUserSubscriptions(userId, sessionHash) {
+      db.prepare('DELETE FROM web_push_subscriptions WHERE user_id = ? AND session_hash <> ?').run(userId, sessionHash);
     },
     enqueue(userId, messageId) {
       const time = Date.now();

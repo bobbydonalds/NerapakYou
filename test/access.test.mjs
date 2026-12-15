@@ -90,7 +90,12 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.equal(registered.role, 'pemesan');
   assert.equal(registered.phone, '+6281234567890');
   assert.equal((await call('one', 'me')).phone, registered.phone);
-  await call('one', 'login', account('one'), 401, {}, '/admin');
+  const solveCaptcha = async (portal = '') => {
+    const { id, svg } = await call('guest', 'captcha', null, 200, {}, portal);
+    const answer = [...svg.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(m => m[1]).join('');
+    return { captchaId: id, captchaAnswer: answer };
+  };
+  await call('one', 'login', { ...account('one'), ...(await solveCaptcha('/admin')) }, 401, {}, '/admin');
   await call('one', 'login', account('one'), 401, {}, '/driver');
   assert.equal((await call('two', 'register', { ...account('two'), password: shortPassword, phone: '+6282234567890' }, 201)).phone, '+6282234567890');
   const profileInput = { name: 'Pemesan Baru', email: 'baru@test.example', phone: '082345678901' };
@@ -110,8 +115,9 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   assert.deepEqual(await call('two', 'me'), second);
   await call('one', 'couriers', account('fake'), 404);
   await call('one', 'tariff', { base: 0, per_km: 1, minimum: 0 }, 404);
-  await call('admin', 'login', { email: 'admin@test.example', password }, 401);
-  await call('admin', 'login', { email: 'ADMIN@test.example', password: adminPassword });
+  await call('admin', 'login', { email: 'admin@test.example', password: adminPassword, captchaId: 'bad', captchaAnswer: 'WRONG' }, 400);
+  await call('admin', 'login', { email: 'admin@test.example', password, ...(await solveCaptcha('/admin')) }, 401);
+  await call('admin', 'login', { email: 'ADMIN@test.example', password: adminPassword, ...(await solveCaptcha('/admin')) });
   await call('admin', 'profile', profileInput, 404);
   await call('admin', 'login', { email: 'admin@test.example', password: adminPassword }, 401, {}, '');
   await call('admin', 'state', null, 401, { Cookie: cookies.admin.replace('nerapak_session_admin', 'nerapak_session_pemesan') }, '');
@@ -183,7 +189,7 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     await call('admin', legacyPath + '/photo', null, 404);
   });
   assert.deepEqual((await call('one', 'state')).couriers, []);
-  await call('courier', 'login', account('courier'), 401, {}, '/admin');
+  await call('courier', 'login', { ...account('courier'), ...(await solveCaptcha('/admin')) }, 401, {}, '/admin');
   const mixedCookie = `${cookies.one}; ${cookies.admin}; ${cookies.courier}`;
   for (const [prefix, role] of [['', 'pemesan'], ['/admin', 'admin'], ['/driver', 'kurir']]) {
     assert.equal((await call('guest', 'me', null, 200, { Cookie: mixedCookie }, prefix)).role, role);
@@ -674,14 +680,17 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
   await call('two', 'push/subscribe', subscription);
 
   await t.test('password changes validate the policy and revoke the account sessions in every portal', async () => {
-    const request = (currentPassword, newPassword, confirmPassword = newPassword) => ({ currentPassword, newPassword, confirmPassword });
-    await call('guest', 'password', request('', 'baru1234'), 401);
-    await call('two', 'password', request(shortPassword, 'baru1234'), 403, { 'Sec-Fetch-Site': 'cross-site' });
-    await call('two', 'password', request(shortPassword, 'baru1234'), 401, {}, '/driver');
-    await call('two', 'password', request(shortPassword, '1234567'), 400);
-    await call('two', 'password', request(shortPassword, '12345678901234567'), 400);
-    await call('two', 'password', request(shortPassword, 'baru1234', 'beda1234'), 400);
-    await call('two', 'password', request('keliru123', 'baru1234'), 400);
+    const request = async (currentPassword, newPassword, confirmPassword = newPassword) => ({
+      currentPassword, newPassword, confirmPassword, ...(await solveCaptcha())
+    });
+    await call('guest', 'password', await request('', 'baru1234'), 401);
+    await call('two', 'password', await request(shortPassword, 'baru1234'), 403, { 'Sec-Fetch-Site': 'cross-site' });
+    await call('two', 'password', await request(shortPassword, 'baru1234'), 401, {}, '/driver');
+    await call('two', 'password', { currentPassword: shortPassword, newPassword: 'baru1234', confirmPassword: 'baru1234', captchaId: 'bad', captchaAnswer: 'XXXXX' }, 400);
+    await call('two', 'password', await request(shortPassword, '1234567'), 400);
+    await call('two', 'password', await request(shortPassword, '12345678901234567'), 400);
+    await call('two', 'password', await request(shortPassword, 'baru1234', 'beda1234'), 400);
+    await call('two', 'password', await request('keliru123', 'baru1234'), 400);
     const extra = await call('other-device', 'login', { ...account('two'), password: shortPassword });
     assert.equal(extra.id, second.id);
 
@@ -692,15 +701,36 @@ test('session, order ownership and assignment enforce role access', { timeout: 2
     ]) {
       const token = cookies[client];
       const accountId = (await call(client, 'me')).id;
-      await call(client, 'password', request(oldPassword, newPassword));
-      assert.equal(await call(client, 'me'), null);
-      assert.equal(await call(client, 'me', null, 200, { Cookie: token }), null);
+      await call(client, 'password', await request(oldPassword, newPassword));
+      assert.equal((await call(client, 'me')).id, accountId);
+      assert.equal((await call(client, 'me', null, 200, { Cookie: token })).id, accountId);
       if (client === 'two') {
         assert.equal(await call('other-device', 'me'), null);
+      }
+      const loginPayload = { ...account(client), password: newPassword, ...(client === 'admin' ? await solveCaptcha('/admin') : {}) };
+      assert.equal((await call(client, 'login', loginPayload)).id, accountId);
+      if (client === 'two') {
+        await call('two', 'push/unsubscribe', { endpoint: pushEndpoint });
         await call('legacy', 'push/subscribe', subscription);
       }
-      assert.equal((await call(client, 'login', { ...account(client), password: newPassword })).id, accountId);
-      await call(client, 'password', request(oldPassword, 'uji-baru123'), 400);
+      await call(client, 'password', await request(oldPassword, 'uji-baru123'), 400);
     }
+
+    // Admin resets customer and driver passwords
+    const customers = await call('admin', 'customers');
+    const targetCustomer = customers.find(c => c.id === second.id);
+    assert.ok(targetCustomer);
+    await call('admin', `customers/${targetCustomer.id}/password`, { password: 'reset-user-1' });
+    assert.equal(await call('two', 'me'), null);
+    assert.equal((await call('two', 'login', { ...account('two'), password: 'reset-user-1' })).id, second.id);
+
+    const couriersList = (await call('admin', 'state')).couriers;
+    const targetCourier = couriersList.find(c => c.email === account('courier').email);
+    await call('admin', `couriers/${targetCourier.id}`, {
+      phone: targetCourier.phone, plateNumber: targetCourier.plateNumber, motorcycleType: targetCourier.motorcycleType,
+      password: 'reset-driver-1'
+    });
+    assert.equal(await call('courier', 'me'), null);
+    assert.equal((await call('courier', 'login', { ...account('courier'), password: 'reset-driver-1' })).id, targetCourier.id);
   });
 });

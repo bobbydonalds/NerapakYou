@@ -1,4 +1,5 @@
 import { createMap } from './map.js';
+import { createCouponsUI } from './coupons.js';
 import { createFoodUI } from './food.js';
 import { passwordPolicy, portals } from './portals.js';
 import { createPushSettings } from './customer-push.js';
@@ -24,6 +25,7 @@ const icons = {
   phone: '<path d="M7 3H4.5A1.5 1.5 0 0 0 3 4.6a16.6 16.6 0 0 0 16.4 16.4A1.5 1.5 0 0 0 21 19.5V17l-5-2-1.5 2a13.2 13.2 0 0 1-7.5-7.5L9 8 7 3Z"/>',
   box: '<path d="m12 3 8.5 4.8v8.4L12 21l-8.5-4.8V7.8L12 3Z"/><path d="m3.5 7.8 8.5 4.9 8.5-4.9M12 12.7V21M8 5.3l8.5 4.8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  send: '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4Z"/>',
   list: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2m6 2V2M8.5 10H16m-7.5 4H16m-7.5 4H13"/>',
   bike: '<circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/><path d="m9 6 3 5h4l2.5 6.5M5.5 17.5 12 11m-3-5H6m12 1h-2"/>',
   motorcycle: '<circle cx="5.5" cy="17.5" r="3"/><circle cx="18.5" cy="17.5" r="3"/><path d="M2.5 16v-2a3 3 0 0 1 3-3H10l1.5 4H15l1-5.5-1.5-4H18m-6.5 9.5V18H8.5m7-10 3 9.5M5.5 14.5h4"/>',
@@ -44,6 +46,7 @@ const icons = {
   chat: '<path d="M20 11.5a6.5 6.5 0 0 1-6.5 6.5H7l-4 3v-9.5A6.5 6.5 0 0 1 9.5 5h4a6.5 6.5 0 0 1 6.5 6.5Z"/><path d="M8 11.5h7"/>',
   home: '<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-4 4-2-2-7 7"/>',
+  tag: '<path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82ZM7 7h.01"/>',
   logout: '<path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m-1-8h12m-4-4 4 4-4 4"/>',
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>'
 };
@@ -53,24 +56,26 @@ const pages = {
   ride: ['pemesan', 'NerapakRide', 'motorcycle'],
   perjalanan: ['pemesan', 'Perjalanan NerapakRide', 'motorcycle'],
   pengiriman: ['pemesan', 'Pengiriman NerapakSend', 'box'],
-  pesan: ['pemesan', 'NerapakSend', 'plus'],
+  pesan: ['pemesan', 'NerapakSend', 'send'],
   food: ['pemesan', 'NerapakFood', 'food'],
   makanan: ['pemesan', 'Pesanan NerapakFood', 'food'],
   chat: ['pemesan', 'Chat', 'chat'],
   riwayat: ['pemesan', 'Pesanan saya', 'list'],
   akun: ['pemesan', 'Akun', 'user'],
-  kurir: ['kurir', 'Dasbor kurir', 'bike'],
+  kurir: ['kurir', 'Dasbor driver', 'bike'],
   restoMenu: ['resto', 'Kelola Menu', 'food'],
   restoOrders: ['resto', 'Pesanan Masuk', 'list'],
   restoProfile: ['resto', 'Profil Resto', 'user'],
-  admin: ['admin', 'Manajemen pesanan', 'grid'],
+  admin: ['admin', 'Manajemen Pesanan', 'grid'],
   resto: ['admin', 'Mitra Resto', 'food'],
   promo: ['admin', 'Banner Promo', 'image'],
-  tarif: ['admin', 'Pengaturan tarif', 'sliders'],
-  mitra: ['admin', 'Akun kurir', 'user']
+  kupon: ['admin', 'Kupon', 'tag'],
+  tarif: ['admin', 'Pengaturan Tarif', 'sliders'],
+  mitra: ['admin', 'Driver', 'user'],
+  pelanggan: ['admin', 'Customer', 'user']
 };
 const landing = { pemesan: 'beranda', kurir: 'kurir', admin: 'admin', resto: 'restoMenu' };
-const roleLabels = { pemesan: 'Pemesan', kurir: 'Kurir', admin: 'Admin', resto: 'Pengelola Resto' };
+const roleLabels = { pemesan: 'Pemesan', kurir: 'Driver', admin: 'Admin', resto: 'Pengelola Resto' };
 const loginPages = {
   pemesan: {
     title: 'Masuk ke NerapakYou',
@@ -80,17 +85,17 @@ const loginPages = {
     symbol: 'box'
   },
   kurir: {
-    title: 'Masuk sebagai kurir',
-    help: 'Gunakan akun kurir yang dibuat oleh admin.',
+    title: 'Masuk sebagai driver',
+    help: 'Gunakan akun driver yang dibuat oleh admin.',
     story: 'Siap menjemput.<br>Siap mengantar.',
-    detail: 'Ambil pesanan dan perbarui status pengantaran dari dasbor kurir.',
+    detail: 'Ambil pesanan dan perbarui status pengantaran dari dasbor driver.',
     symbol: 'bike'
   },
   admin: {
     title: 'Masuk sebagai admin',
     help: 'Gunakan akun admin untuk mengakses panel manajemen.',
     story: 'Kelola operasional<br>pengiriman.',
-    detail: 'Pantau pesanan, penugasan kurir, dan tarif NerapakYou.',
+    detail: 'Pantau pesanan, penugasan driver, dan tarif NerapakYou.',
     symbol: 'grid'
   },
   resto: {
@@ -101,9 +106,9 @@ const loginPages = {
     symbol: 'food'
   }
 };
-const status = { waiting: 'Menunggu kurir', assigned: 'Kurir menuju penjemputan', delivering: 'Dalam pengantaran', finished: 'Selesai', issue: 'Terkendala', returning: 'Dalam pengembalian', returned: 'Dikembalikan', cancelled: 'Dibatalkan' };
-const rideStatus = { waiting: 'Menunggu pengemudi', assigned: 'Pengemudi menuju penjemputan', delivering: 'Dalam perjalanan' };
-const foodStatus = { waiting: 'Menunggu kurir', assigned: 'Kurir menuju resto', delivering: 'Pesanan sedang diantar' };
+const status = { waiting: 'Menunggu driver', assigned: 'Driver menuju penjemputan', delivering: 'Dalam pengantaran', finished: 'Selesai', issue: 'Terkendala', returning: 'Dalam pengembalian', returned: 'Dikembalikan', cancelled: 'Dibatalkan' };
+const rideStatus = { waiting: 'Menunggu driver', assigned: 'Driver menuju penjemputan', delivering: 'Dalam perjalanan' };
+const foodStatus = { waiting: 'Menunggu driver', assigned: 'Driver menuju resto', delivering: 'Pesanan sedang diantar' };
 const orderStatus = order => (order.service === 'ride' ? rideStatus[order.status] : order.service === 'food' ? foodStatus[order.status] : null) ?? status[order.status];
 const finalStates = ['finished', 'returned', 'cancelled'];
 const trackingPages = ['perjalanan', 'pengiriman', 'makanan'];
@@ -121,6 +126,7 @@ let page;
 let state;
 let map;
 let quote;
+let bookingCoupon = null;
 let quoteSeq = 0;
 let mapTarget;
 const locationRequests = { from: null, to: null };
@@ -146,6 +152,7 @@ const foodUI = createFoodUI({
   api, getConfig: () => config, getUser: () => user, main, dialog, notify, createMap, icon, esc, rupiah, km,
   openOrderTracking, getState: () => state, transitionView, passwordPolicy
 });
+const couponsUI = createCouponsUI({ api, main, dialog, notify, icon, esc, rupiah });
 let checkingAutomaticLocation = false;
 let signingOut = false;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -290,6 +297,38 @@ const mobileField = '<label class="field"><span>Nomor ponsel</span><input name="
 const newPasswordLimits = `minlength="${passwordPolicy.minLength}" maxlength="${passwordPolicy.maxLength}"`;
 const existingPasswordLimit = `maxlength="${passwordPolicy.existingMaxLength}"`;
 const passwordHint = `Gunakan ${passwordPolicy.minLength}–${passwordPolicy.maxLength} karakter.`;
+const captchaField = () => `<div class="captcha-field">
+  <div class="captcha-row"><div class="captcha-box" data-captcha-svg aria-label="Gambar kode captcha">Memuat…</div>
+  <button type="button" class="secondary captcha-refresh" data-captcha-refresh aria-label="Muat ulang captcha" title="Muat ulang captcha">↻</button></div>
+  <label class="field"><span>Kode captcha</span><input name="captchaAnswer" autocomplete="off" maxlength="10" placeholder="Masukkan kode di atas" required></label>
+  <input type="hidden" name="captchaId">
+</div>`;
+
+function wireCaptcha(form) {
+  const box = form.querySelector('[data-captcha-svg]');
+  const refreshBtn = form.querySelector('[data-captcha-refresh]');
+  const idInput = form.elements.captchaId;
+  const answerInput = form.elements.captchaAnswer;
+  let seq = 0;
+  async function reload() {
+    const id = ++seq;
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      const data = await api('/api/captcha', { authentication: false });
+      if (seq !== id || !form.isConnected) return;
+      box.innerHTML = data.svg;
+      idInput.value = data.id;
+      if (answerInput) answerInput.value = '';
+    } catch {
+      if (seq === id && form.isConnected) box.textContent = 'Gagal memuat';
+    } finally {
+      if (seq === id && refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+  refreshBtn?.addEventListener('click', reload);
+  void reload();
+  return reload;
+}
 
 function openPasswordDialog() {
   dialog.innerHTML = `<form id="password-form" class="password-form">
@@ -298,10 +337,12 @@ function openPasswordDialog() {
     <label class="field"><span>Kata sandi baru</span><input name="newPassword" type="password" autocomplete="new-password" ${newPasswordLimits} aria-describedby="password-hint" required></label>
     <p id="password-hint" class="password-hint">${passwordHint}</p>
     <label class="field"><span>Konfirmasi kata sandi baru</span><input name="confirmPassword" type="password" autocomplete="new-password" ${newPasswordLimits} required></label>
+    ${captchaField()}
     <p class="form-error" role="alert" hidden></p>
     <div class="dialog-actions"><button class="primary" type="submit">Simpan kata sandi</button></div>
   </form>`;
   const form = dialog.querySelector('#password-form');
+  const reloadCaptcha = wireCaptcha(form);
   const close = form.querySelector('[data-close-password]');
   dialog.setAttribute('aria-labelledby', 'password-title');
   dialog.addEventListener('close', () => {
@@ -320,15 +361,21 @@ function openPasswordDialog() {
     errorBox.hidden = true;
     try {
       await api('/api/password', { data });
-      clearUser();
-      history.replaceState(null, '', portal.path);
-      await navigate();
-      notify('Kata sandi berhasil diubah. Silakan masuk kembali.');
+      if (!form.isConnected || !dialog.open) return;
+      dialog.innerHTML = `<div class="password-success-alert" role="status">
+        <span class="success-check-circle" aria-hidden="true">${icon('check', 24)}</span>
+        <h2 id="password-title">Password Berhasil Diganti</h2>
+        <button type="button" class="primary" data-close-success>OK</button>
+      </div>`;
+      const okBtn = dialog.querySelector('[data-close-success]');
+      okBtn.onclick = () => dialog.close();
+      okBtn.focus();
     } catch (error) {
       if (!form.isConnected || !dialog.open) return;
       errorBox.textContent = error.message;
       errorBox.hidden = false;
       submit.disabled = close.disabled = false;
+      void reloadCaptcha();
     }
   };
 }
@@ -342,23 +389,26 @@ function renderAuth(register = false) {
   sidebar.innerHTML = '';
   topbar.hidden = true;
   topbar.innerHTML = '';
-  const title = register ? 'Buat akun pemesan' : copy.title;
+  const title = register ? 'Daftar / Register' : copy.title;
   document.title = `${title} · NerapakYou`;
+  const customerLogin = role === 'pemesan' && !register;
   main.innerHTML = `<div class="auth-layout"><section class="auth-story"><div class="brand"><span class="brand-icon">${icon(copy.symbol, 24)}</span><span>Nerapak<span>You</span></span></div>
-    <div><h2>${copy.story}</h2><p>${copy.detail}</p></div>${role === 'admin' ? `<span class="admin-login-mark">${icon('grid', 96)}</span>` : '<img src="/delivery-hero.png" alt="" width="390" height="390">'}</section>
-    <section class="auth-panel"><h1>${title}</h1><p>${register ? 'Lengkapi data untuk mulai mengirim barang.' : copy.help}</p>
+    ${role === 'pemesan' ? '' : `<div><h2>${copy.story}</h2><p>${copy.detail}</p></div>${role === 'admin' ? `<span class="admin-login-mark">${icon('grid', 96)}</span>` : '<img src="/delivery-hero.png" alt="" width="390" height="390">'}`}</section>
+    <section class="auth-panel">${customerLogin ? '' : `<h1>${title}</h1><p>${register ? 'Lengkapi data untuk menyelesaikan registrasi.' : copy.help}</p>`}
     <form id="account-access">${register ? '<label class="field"><span>Nama</span><input name="name" autocomplete="name" maxlength="100" required></label>' : ''}
     ${role === 'resto'
       ? '<label class="field"><span>Username</span><input name="username" autocomplete="username" maxlength="40" required></label>'
       : '<label class="field"><span>Email</span><input name="email" type="email" autocomplete="username" maxlength="254" required></label>'}
     ${register ? mobileField : ''}
     <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" ${register ? `${newPasswordLimits} aria-describedby="register-password-hint"` : existingPasswordLimit} required></label>
-    ${register ? `<p id="register-password-hint" class="password-hint">${passwordHint}</p>` : ''}
-    <p class="form-error" role="alert" hidden></p><button class="primary wide" type="submit">${register ? 'Buat akun' : 'Masuk'} ${icon('arrow', 17)}</button></form>
+    ${register ? `<label class="field"><span>Konfirmasi kata sandi</span><input name="confirmPassword" type="password" autocomplete="new-password" ${newPasswordLimits} required></label><p id="register-password-hint" class="password-hint">${passwordHint}</p>` : '<hr class="auth-divider">'}
+    ${role === 'admin' ? captchaField() : ''}
+    <p class="form-error" role="alert" hidden></p><button class="primary wide" type="submit">${register ? 'Buat akun' : customerLogin ? 'Masuk/Login' : 'Masuk'} ${icon('arrow', 17)}</button></form>
     ${canRegister ? register
       ? '<button class="text-button auth-switch" type="button">Sudah punya akun? Masuk</button>'
-      : `<button class="primary wide auth-switch auth-register" type="button">Daftar sebagai pemesan ${icon('arrow', 17)}</button>` : ''}</section></div>`;
+      : `<button class="primary wide auth-switch auth-register" type="button">Daftar/Register ${icon('arrow', 17)}</button>` : ''}</section></div>`;
   const form = main.querySelector('form');
+  const reloadCaptcha = role === 'admin' ? wireCaptcha(form) : null;
   if (canRegister) main.querySelector('.auth-switch').onclick = () => {
     transitionView(() => {
       if (!form.isConnected) return;
@@ -371,26 +421,128 @@ function renderAuth(register = false) {
     const button = form.querySelector('button');
     const errorBox = form.querySelector('.form-error');
     errorBox.hidden = true;
+    const data = Object.fromEntries(new FormData(form));
+    if (register && data.password !== data.confirmPassword) {
+      errorBox.textContent = 'Ulangi masukkan kata sandi.';
+      errorBox.hidden = false;
+      form.elements.confirmPassword.focus();
+      return;
+    }
     button.disabled = true;
     try {
-      user = await api(register ? '/api/register' : '/api/login', { data: Object.fromEntries(new FormData(form)), authentication: false });
+      user = await api(register ? '/api/register' : '/api/login', { data, authentication: false });
       await navigate();
     } catch (error) {
       errorBox.textContent = error.message;
       errorBox.hidden = false;
       button.disabled = false;
+      reloadCaptcha?.();
     }
   };
 }
 
+const homeHeroArt = {
+  ride: `<svg class="hero-art" viewBox="0 0 320 260" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="rideBody" x1="60" y1="60" x2="270" y2="230" gradientUnits="userSpaceOnUse"><stop stop-color="#6ee7b7"/><stop offset="1" stop-color="#059669"/></linearGradient>
+      <linearGradient id="rideSeat" x1="120" y1="120" x2="210" y2="160" gradientUnits="userSpaceOnUse"><stop stop-color="#1e293b"/><stop offset="1" stop-color="#0f172a"/></linearGradient>
+      <linearGradient id="ridePin" x1="175" y1="22" x2="235" y2="95" gradientUnits="userSpaceOnUse"><stop stop-color="#a7f3d0"/><stop offset="1" stop-color="#10b981"/></linearGradient>
+    </defs>
+    <ellipse cx="164" cy="232" rx="108" ry="16" fill="#022c22" opacity=".35"/>
+    <path d="M206 24c-20 0-36 16-36 36 0 26 36 56 36 56s36-30 36-56c0-20-16-36-36-36Z" fill="url(#ridePin)"/>
+    <circle cx="206" cy="58" r="13" fill="#ecfdf5"/>
+    <circle cx="96" cy="196" r="34" fill="#0f172a"/><circle cx="96" cy="196" r="19" fill="#cbd5e1"/><circle cx="96" cy="196" r="8" fill="#475569"/>
+    <circle cx="242" cy="196" r="34" fill="#0f172a"/><circle cx="242" cy="196" r="19" fill="#cbd5e1"/><circle cx="242" cy="196" r="8" fill="#475569"/>
+    <path d="M74 176c10-26 34-44 64-44h54l16-42c3-8 11-12 19-10l24 6-4 15-18-4-16 44 38 14c12 5 20 17 20 30v7h-38c-2-18-17-32-35-32s-33 14-35 32h-50c-2-18-17-32-35-32-11 0-21 5-28 13l-16-27Z" fill="url(#rideBody)"/>
+    <path d="M110 132c0-10 8-17 18-17h52c10 0 18 7 18 15 0 9-8 16-18 16h-54c-9 0-16-6-16-14Z" fill="url(#rideSeat)"/>
+    <rect x="206" y="70" width="26" height="10" rx="5" transform="rotate(-14 206 70)" fill="#d1fae5"/>
+    <circle cx="250" cy="136" r="13" fill="#fef08a"/><circle cx="250" cy="136" r="7" fill="#fffbeb"/>
+    <path d="M70 154h38" stroke="#a7f3d0" stroke-width="6" stroke-linecap="round"/>
+  </svg>`,
+  food: `<svg class="hero-art" viewBox="0 0 320 260" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="foodDome" x1="70" y1="60" x2="250" y2="195" gradientUnits="userSpaceOnUse"><stop stop-color="#fed7aa"/><stop offset="1" stop-color="#f97316"/></linearGradient>
+      <linearGradient id="foodTray" x1="48" y1="184" x2="274" y2="212" gradientUnits="userSpaceOnUse"><stop stop-color="#fff7ed"/><stop offset="1" stop-color="#fdba74"/></linearGradient>
+      <linearGradient id="foodSteam" x1="160" y1="22" x2="160" y2="75" gradientUnits="userSpaceOnUse"><stop stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#ffedd5" stop-opacity=".25"/></linearGradient>
+    </defs>
+    <ellipse cx="160" cy="230" rx="112" ry="16" fill="#431407" opacity=".32"/>
+    <path d="M126 70c-6-12 4-22 0-34M160 62c-6-14 6-24 0-38M194 70c-6-12 4-22 0-34" stroke="url(#foodSteam)" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="160" cy="84" r="14" fill="#fff7ed"/>
+    <path d="M68 186c0-51 41-92 92-92s92 41 92 92H68Z" fill="url(#foodDome)"/>
+    <path d="M98 158c8-24 28-40 52-44" stroke="#fff7ed" stroke-width="8" stroke-linecap="round" opacity=".65"/>
+    <rect x="48" y="184" width="224" height="22" rx="11" fill="url(#foodTray)"/>
+    <rect x="74" y="206" width="172" height="10" rx="5" fill="#9a3412" opacity=".45"/>
+    <circle cx="242" cy="112" r="24" fill="#fef3c7" opacity=".92"/>
+    <path d="M232 106h20M232 114h14" stroke="#ea580c" stroke-width="4" stroke-linecap="round"/>
+  </svg>`
+};
+
 function renderHome() {
-  main.innerHTML = `<section class="customer-hero"><div><h1>Kirim barang<br>lebih mudah.</h1><p class="hero-copy">Pilih tujuan, cek ongkir, dan bayar tunai saat kurir menjemput.</p><a href="#pesan" class="hero-button">Kirim sekarang ${icon('arrow', 17)}</a></div>
-    <img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high"></section>
+  const slides = [
+    {
+      cls: 'customer-hero-ride',
+      title: 'Naik ojek<br>lebih cepat.',
+      copy: 'Pilih titik jemput dan tujuan, cek tarif sebelum berangkat, dan bayar tunai saat tiba.',
+      cta: 'Pesan ojek',
+      href: '#ride',
+      art: homeHeroArt.ride
+    },
+    {
+      cls: 'customer-hero-food',
+      title: 'Lapar? Pesan<br>makananmu.',
+      copy: 'Pilih mitra resto favorit, atur lokasi antar, dan bayar tunai saat driver tiba.',
+      cta: 'Pesan makan',
+      href: '#food',
+      art: homeHeroArt.food
+    },
+    {
+      cls: 'customer-hero-send',
+      title: 'Kirim barang<br>lebih mudah.',
+      copy: 'Pilih tujuan, cek ongkir, dan bayar tunai saat driver menjemput.',
+      cta: 'Kirim sekarang',
+      href: '#pesan',
+      art: '<img src="/delivery-hero.png" alt="" width="430" height="430" fetchpriority="high">'
+    }
+  ];
+  main.innerHTML = `<section class="customer-hero-carousel" aria-label="Layanan utama NerapakYou">
+      <div class="customer-hero-track">${slides.map(slide => `<article class="customer-hero ${slide.cls}"><div><h1>${slide.title}</h1><p class="hero-copy">${slide.copy}</p><a href="${slide.href}" class="hero-button">${slide.cta} ${icon('arrow', 17)}</a></div>${slide.art}</article>`).join('')}</div>
+      <div class="customer-hero-dots" aria-label="Pilih banner layanan">${slides.map((_, i) => `<button type="button" class="food-hero-dot${i === 0 ? ' active' : ''}" data-hero-dot="${i}" aria-label="Banner ${i + 1}"></button>`).join('')}</div>
+    </section>
     <nav class="customer-services" aria-label="Layanan NerapakYou">
       <a href="#ride" class="shortcut"><span class="shortcut-icon mint">${icon(pages.ride[2], 25)}</span><strong>${pages.ride[1]}</strong></a>
       <a href="#food" class="shortcut"><span class="shortcut-icon peach">${icon(pages.food[2], 25)}</span><strong>${pages.food[1]}</strong></a>
-      <a href="#pesan" class="shortcut"><span class="shortcut-icon violet">${icon('box', 25)}</span><strong>${pages.pesan[1]}</strong></a>
+      <a href="#pesan" class="shortcut"><span class="shortcut-icon violet">${icon(pages.pesan[2], 25)}</span><strong>${pages.pesan[1]}</strong></a>
     </nav>`;
+  const carousel = main.querySelector('.customer-hero-carousel');
+  const heroTrack = carousel.querySelector('.customer-hero-track');
+  const dots = [...carousel.querySelectorAll('[data-hero-dot]')];
+  let slideIndex = 0;
+  let heroTimer;
+  function showSlide(next) {
+    slideIndex = (next + slides.length) % slides.length;
+    heroTrack.style.transform = `translateX(-${slideIndex * 100}%)`;
+    dots.forEach((dot, i) => dot.classList.toggle('active', i === slideIndex));
+  }
+  function startAutoSlide() {
+    clearInterval(heroTimer);
+    heroTimer = setInterval(() => {
+      if (!carousel.isConnected) { clearInterval(heroTimer); return; }
+      showSlide(slideIndex + 1);
+    }, 3000);
+  }
+  dots.forEach(dot => {
+    dot.onclick = () => { showSlide(Number(dot.dataset.heroDot)); startAutoSlide(); };
+  });
+  let swipeX = null;
+  carousel.addEventListener('pointerdown', e => { if (!e.target.closest('a,button')) swipeX = e.clientX; });
+  carousel.addEventListener('pointerup', e => {
+    if (swipeX === null) return;
+    const dx = e.clientX - swipeX;
+    swipeX = null;
+    if (Math.abs(dx) > 40) { showSlide(slideIndex + (dx < 0 ? 1 : -1)); startAutoSlide(); }
+  });
+  carousel.addEventListener('pointercancel', () => { swipeX = null; });
+  startAutoSlide();
   const track = topbar.querySelector('[data-home-orders]');
   const pager = topbar.querySelector('.home-order-pager');
   wireHomeOrderSwipe(track);
@@ -491,7 +643,7 @@ function paintCustomerPush() {
   const states = {
     loading: ['Menyiapkan notifikasi…', null],
     working: ['Menyimpan pengaturan…', null],
-    ready: ['Terima pemberitahuan pesan kurir saat tab ditutup.', 'Aktifkan notifikasi chat'],
+    ready: ['Terima pemberitahuan pesan driver saat tab ditutup.', 'Aktifkan notifikasi chat'],
     enabled: ['Notifikasi aktif di perangkat ini. Bunyi mengikuti pengaturan perangkat.', 'Matikan notifikasi chat'],
     blocked: ['Izin notifikasi diblokir. Buka pengaturan situs di browser, izinkan notifikasi, lalu muat ulang NerapakYou.', null],
     unavailable: ['Web Push membutuhkan browser yang mendukung notifikasi. Di iPhone atau iPad, buka NerapakYou dari Layar Utama.', null],
@@ -586,9 +738,15 @@ function renderBooking() {
   const ride = page === 'ride';
   const service = ride ? 'ride' : 'delivery';
   const bookingDraft = drafts[service];
-  if (draft !== bookingDraft) quote = null;
+  if (draft !== bookingDraft) { quote = null; bookingCoupon = null; }
   draft = bookingDraft;
-  main.innerHTML = `${heading(pages[page][1], ride ? 'Pesan ojek dan cek tarif perjalanan sebelum berangkat.' : 'Atur pengiriman barang dan lihat ongkir sebelum memesan.', config.routing ? '' : `<button type="button" id="sample" class="secondary">${icon('route', 17)} Coba rute contoh</button>`)}
+  main.innerHTML = `<div class="booking-page">
+    <div class="food-topbar-head"><a class="secondary food-back-home food-back-icon" href="#beranda" aria-label="Kembali ke beranda">${icon('back', 18)}</a><h1>${pages[page][1]}</h1>${config.routing ? '' : `<button type="button" id="sample" class="secondary booking-sample-btn">${icon('route', 17)} Coba rute contoh</button>`}</div>
+    <section class="food-hero-fallback service-hero ${ride ? 'service-hero-ride' : 'service-hero-send'}">
+      <span class="food-hero-badge">${icon(pages[page][2], 16)} ${pages[page][1]}</span>
+      <h2 class="service-hero-title">${ride ? 'Mau ke mana? Pesan ojek cepat.' : 'Kirim barang lebih mudah.'}</h2>
+      <p>${ride ? 'Pilih titik jemput dan tujuan, cek tarif perjalanan sebelum berangkat, dan bayar tunai saat tiba.' : 'Atur titik jemput dan penerima, lihat ongkir sebelum memesan, dan bayar tunai saat driver menjemput.'}</p>
+    </section>
     <div class="booking-grid">
       <form id="booking" class="booking-form">
         <section class="card">
@@ -623,12 +781,20 @@ function renderBooking() {
       <div class="booking-overview">
         <section class="card summary">
           <div class="summary-head"><h2>${ride ? 'Ringkasan tarif' : 'Ringkasan ongkir'}</h2><span class="cash-pill">${icon('cash', 16)} Tunai</span></div>
+          <div class="coupon-box">
+            <div class="coupon-input-row">
+              <input id="booking-coupon-code" type="text" placeholder="Kode kupon (opsional)" maxlength="32" autocomplete="off">
+              <button type="button" class="secondary" id="booking-apply-coupon">Pakai</button>
+            </div>
+            <p class="coupon-feedback" id="booking-coupon-status" hidden></p>
+          </div>
           <div id="quote"></div>
-          <div class="payment-note">${icon('cash', 17)} <span>${ride ? 'Bayar tunai ke pengemudi saat tiba di tujuan.' : 'Bayar tunai ke kurir saat barang dijemput.'}</span></div>
+          <div class="payment-note">${icon('cash', 17)} <span>${ride ? 'Bayar tunai ke driver saat tiba di tujuan.' : 'Bayar tunai ke driver saat barang dijemput.'}</span></div>
           <button type="submit" form="booking" id="create-order" class="primary wide tracking-book-button${ride ? ' ride-book-button' : ''}">${ride ? 'Pesan ojek' : 'Buat pesanan'} ${icon('arrow', 18)}</button>
         </section>
       </div>
-    </div>`;
+    </div>
+  </div>`;
   map = createMap(document.querySelector('#booking-map'), {
     tileKey: config.tileKey,
     onPoint(coords) {
@@ -641,20 +807,70 @@ function renderBooking() {
     }
   });
   mapTarget = null;
-  if (quote?.expires <= Date.now()) quote = null;
+  if (quote?.expires <= Date.now()) { quote = null; bookingCoupon = null; }
   map.update({ from: draft.from, to: draft.to }, quote, true);
   updateQuotePanel();
   if (!quote && draft.from && draft.to) void calculate();
+  const couponInput = document.querySelector('#booking-coupon-code');
+  const couponBtn = document.querySelector('#booking-apply-coupon');
+  const couponStatus = document.querySelector('#booking-coupon-status');
+  function paintCouponStatus(message = '', isError = false) {
+    couponStatus.hidden = !message;
+    couponStatus.className = `coupon-feedback${isError ? ' is-error' : bookingCoupon ? ' is-valid' : ''}`;
+    couponStatus.innerHTML = message ? `<span>${esc(message)}</span>${bookingCoupon ? ' <button type="button" class="text-button" id="booking-remove-coupon">Hapus</button>' : ''}` : '';
+    couponStatus.querySelector('#booking-remove-coupon')?.addEventListener('click', () => {
+      bookingCoupon = null;
+      couponInput.value = '';
+      paintCouponStatus();
+      updateQuotePanel();
+    });
+  }
+  async function applyBookingCoupon() {
+    const code = couponInput.value.trim().toUpperCase();
+    if (!code) {
+      bookingCoupon = null;
+      paintCouponStatus();
+      updateQuotePanel();
+      return;
+    }
+    if (!quote) {
+      paintCouponStatus('Pilih titik jemput dan tujuan terlebih dahulu.', true);
+      return;
+    }
+    couponBtn.disabled = true;
+    try {
+      const checked = await api('/api/coupons/check', { data: { code, quoteId: quote.id } });
+      bookingCoupon = checked;
+      couponInput.value = checked.code;
+      paintCouponStatus(`Kupon ${checked.code} dipakai (−${rupiah(checked.discountAmount)})`);
+      updateQuotePanel();
+    } catch (error) {
+      bookingCoupon = null;
+      paintCouponStatus(error.message, true);
+      updateQuotePanel();
+    } finally {
+      couponBtn.disabled = false;
+    }
+  }
+  couponBtn.onclick = applyBookingCoupon;
+  couponInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); void applyBookingCoupon(); } });
   for (const kind of ['from', 'to']) {
     wireSearch(kind);
     showLocationAddress(kind, draft[kind]);
   }
   const gpsButton = document.querySelector('#pickup-gps');
   gpsButton.onclick = locatePickup;
-  if (!draft.from && navigator.geolocation && navigator.permissions) {
-    void navigator.permissions.query({ name: 'geolocation' }).then(permission => {
-      if (permission.state === 'granted' && gpsButton.isConnected && !locationRequests.from && !document.querySelector('#from').value) locatePickup();
-    }).catch(() => { /* The GPS button can still request permission directly. */ });
+  if (!draft.from && navigator.geolocation && window.isSecureContext) {
+    const startAutoGps = () => {
+      if (gpsButton.isConnected && !locationRequests.from && !document.querySelector('#from').value) locatePickup();
+    };
+    if (navigator.permissions?.query) {
+      void navigator.permissions.query({ name: 'geolocation' })
+        .then(permission => { if (permission.state !== 'denied') startAutoGps(); })
+        .catch(startAutoGps);
+    } else {
+      startAutoGps();
+    }
   }
   const sample = document.querySelector('#sample');
   if (sample) sample.onclick = () => {
@@ -683,9 +899,9 @@ function renderBooking() {
       sender: { name: senderName, phone: senderPhone }, recipient: { name: recipientName, phone: recipientPhone }, item, note
     };
     try {
-      const result = await api('/api/orders', { data: { quoteId: orderQuote.id, service, pickupNote, destinationNote, ...details } });
+      const result = await api('/api/orders', { data: { quoteId: orderQuote.id, service, pickupNote, destinationNote, couponCode: bookingCoupon?.code || '', ...details } });
       if (user?.id !== owner) return;
-      if (quote === orderQuote) quote = null;
+      if (quote === orderQuote) { quote = null; bookingCoupon = null; }
       if (form.isConnected || draft !== bookingDraft || (page !== 'pesan' && page !== 'ride')) Object.assign(bookingDraft, emptyDraft);
       if (state && !state.orders.some(order => order.id === result.id)) state.orders.unshift(result);
       const bookingVisible = form.isConnected;
@@ -695,6 +911,8 @@ function renderBooking() {
     } catch (error) {
       if (form.isConnected && (orderQuote.expires <= Date.now() || error.status === 409)) {
         if (quote === orderQuote) quote = null;
+        bookingCoupon = null;
+        document.querySelector('#booking-coupon-status')?.setAttribute('hidden', '');
         void calculate();
       }
       if (user?.id === owner) notify(error.message, true);
@@ -785,11 +1003,12 @@ async function refreshAutomaticLocation() {
 }
 
 function paintTracking(service, order, message = '', initialView) {
+  if (order) document.title = `${serviceLabel(service)} · ${order.id} · NerapakYou`;
   map?.destroy();
   map = null;
   const ride = service === 'ride';
   const isFood = service === 'food';
-  const operator = ride ? 'pengemudi' : 'kurir';
+  const operator = 'driver';
   const payment = ride || isFood ? 'Tunai saat tiba' : 'Tunai saat dijemput';
   const details = '<button type="button" class="ride-cancel" data-tracking-details>Detail pesanan</button>';
   if (!order || order.status === 'waiting') {
@@ -798,7 +1017,7 @@ function paintTracking(service, order, message = '', initialView) {
         <div class="ride-animation" aria-hidden="true"><div class="ride-art"><span class="ride-rider">${icon(ride ? 'rider' : isFood ? 'food' : 'box', 94)}</span></div>
           <span class="ride-clock">${icon('spinningClock', 30)}</span></div>
         <h1>${order ? `Mencari ${operator}` : message ? 'Pesanan tidak tersedia' : 'Memuat pesanan'}</h1>
-        <p>${order ? (isFood ? 'Pesanan makananmu sedang menunggu kurir.' : `Pesananmu sedang menunggu ${operator}.`) : esc(message)}</p>
+        <p>${order ? (isFood ? 'Pesanan makananmu sedang menunggu driver.' : `Pesananmu sedang menunggu ${operator}.`) : esc(message)}</p>
         <p class="ride-connection" data-ride-connection role="status" hidden></p>
       </div>
       ${order ? `<footer class="ride-search-footer">${rideStops(order)}
@@ -860,8 +1079,8 @@ function paintTracking(service, order, message = '', initialView) {
 function trackOrder(service, id, initialOrder) {
   const ride = service === 'ride';
   let current = initialOrder && { ...initialOrder, driver: null };
-  const operator = ride ? 'pengemudi' : 'kurir';
-  const operatorName = ride ? 'Pengemudi' : 'Kurir';
+  const operator = 'driver';
+  const operatorName = 'Driver';
   let position;
   let routeState;
   let seenPosition = false;
@@ -1080,9 +1299,22 @@ function updateQuotePanel(message = '') {
   const panel = document.querySelector('#quote');
   if (!panel) return;
   const ride = page === 'ride';
+  const gross = quote ? quote.total : null;
+  let discount = 0;
+  if (quote && bookingCoupon) {
+    discount = bookingCoupon.discountType === 'percent'
+      ? Math.round(gross * bookingCoupon.discountValue / 100)
+      : bookingCoupon.discountValue;
+    if (bookingCoupon.discountType === 'percent' && bookingCoupon.maxDiscount !== null) {
+      discount = Math.min(discount, bookingCoupon.maxDiscount);
+    }
+    discount = Math.max(0, Math.min(gross, discount));
+  }
+  const finalTotal = gross !== null ? Math.max(0, gross - discount) : null;
   panel.classList.toggle('has-quote', Boolean(quote));
   panel.innerHTML = `<div class="quote-row"><span>${ride ? 'Jarak perjalanan' : 'Jarak pengiriman'}</span><strong>${quote ? km(quote.meters) : '—'}</strong></div>
-    <div class="quote-row total"><span>${ride ? 'Total tarif' : 'Total ongkir'}</span><strong>${quote ? rupiah(quote.total) : '—'}</strong></div>
+    ${discount > 0 ? `<div class="quote-row coupon-discount-row"><span>Potongan kupon (${esc(bookingCoupon.code)})</span><strong>−${rupiah(discount)}</strong></div>` : ''}
+    <div class="quote-row total"><span>${ride ? 'Total tarif' : 'Total ongkir'}</span><strong>${finalTotal !== null ? (finalTotal === 0 ? 'Gratis (Rp0)' : rupiah(finalTotal)) : '—'}</strong></div>
     ${message ? `<div class="quote-hint" aria-live="polite">${esc(message)}</div>` : !config.routing ? '<div class="quote-hint">Demo · estimasi jarak garis lurus</div>' : ''}`;
   updateBookingSubmit();
 }
@@ -1141,24 +1373,107 @@ function paintList(first = false, animateRows = first) {
   let action = '';
   let stats = '';
   if (page === 'kurir') {
-    title = 'Dasbor kurir';
+    title = 'Dasbor driver';
     help = 'Ambil pesanan ojek atau pengiriman barang dan perbarui statusnya.';
     action = `<button class="secondary online" id="online" role="switch" aria-checked="${Boolean(settings.online)}"><i></i> ${settings.online ? 'Sedang online' : 'Sedang offline'}</button>`;
-    stats = summary('clock', 'Antrean kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang ditangani', orders.filter(o => o.courier && !finalStates.includes(o.status)).length) + summary('check', 'Selesai', orders.filter(o => o.status === 'finished').length);
+    stats = summary('clock', 'Antrean driver', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang ditangani', orders.filter(o => o.courier && !finalStates.includes(o.status)).length) + summary('check', 'Selesai', orders.filter(o => o.status === 'finished').length);
   }
   if (page === 'admin') {
-    title = 'Manajemen pesanan';
+    title = 'Manajemen Pesanan';
     help = 'Pantau pesanan ojek, pengiriman barang, dan pembayaran tunai.';
-    action = `<a class="secondary" href="#tarif">${icon('sliders', 18)} Pengaturan tarif</a>`;
-    stats = summary('clock', 'Menunggu kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Pesanan aktif', orders.filter(o => !finalStates.includes(o.status)).length) + summary('cash', 'Tunai diterima', rupiah(orders.reduce((total, o) => total + (o.paidAt ? o.total : 0), 0)));
+    action = `<a class="secondary" href="#tarif">${icon('sliders', 18)} Pengaturan Tarif</a>`;
+    stats = summary('clock', 'Menunggu driver', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Pesanan aktif', orders.filter(o => !finalStates.includes(o.status)).length) + summary('cash', 'Tunai diterima', rupiah(orders.reduce((total, o) => total + (o.paidAt ? o.total : 0), 0)));
   }
   if (page === 'restoOrders') {
     title = 'Pesanan Masuk';
     help = 'Pantau pesanan NerapakFood yang masuk untuk resto Anda.';
     action = `<a class="secondary" href="#restoMenu">${icon('food', 18)} Kelola menu</a>`;
-    stats = summary('clock', 'Menunggu kurir', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang diproses', orders.filter(o => ['assigned', 'delivering', 'issue'].includes(o.status)).length) + summary('cash', 'Subtotal selesai', rupiah(orders.filter(o => o.status === 'finished').reduce((total, o) => total + (o.foodSubtotal ?? 0), 0)));
+    stats = summary('clock', 'Menunggu driver', orders.filter(o => o.status === 'waiting').length) + summary('bike', 'Sedang diproses', orders.filter(o => ['assigned', 'delivering', 'issue'].includes(o.status)).length) + summary('cash', 'Subtotal selesai', rupiah(orders.filter(o => o.status === 'finished').reduce((total, o) => total + (o.foodSubtotal ?? 0), 0)));
   }
   const filtered = orders.filter(o => listFilter === 'all' || (listFilter === 'active' && !finalStates.includes(o.status)) || (listFilter === 'done' && finalStates.includes(o.status)) || (listFilter === 'waiting' && o.status === 'waiting'));
+  if (page === 'restoOrders') {
+    let query = '';
+    let currentPage = 1;
+    let pageSize = 5;
+    main.innerHTML = `${heading(title, help, action)}${stats ? `<div class="stats">${stats}</div>` : ''}
+      <section class="card orders-card food-datatable-card${animateRows ? ' list-enter' : ''}">
+        <div class="datatable-toolbar">
+          <h2>Daftar pesanan (<span data-resto-order-total>${filtered.length}</span>)</h2>
+          <div class="datatable-controls">
+            <input id="resto-order-search" type="search" placeholder="Cari ID, menu, penerima…" maxlength="80">
+            <label class="filter"><span>Status</span><select id="filter"><option value="all">Semua</option><option value="waiting">Antrean</option><option value="active">Aktif</option><option value="done">Riwayat</option></select></label>
+            <label class="filter"><span>Tampil</span><select id="resto-order-size"><option value="5" selected>5</option><option value="10">10</option><option value="25">25</option></select></label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="food-datatable">
+            <thead><tr><th>ID &amp; Waktu</th><th>Pesanan</th><th>Penerima</th><th>Subtotal</th><th>Status</th><th>Aksi</th></tr></thead>
+            <tbody data-resto-order-tbody></tbody>
+          </table>
+        </div>
+        <div class="datatable-footer">
+          <span class="datatable-info" data-resto-order-info></span>
+          <div class="datatable-pagination" data-resto-order-pager></div>
+        </div>
+      </section>`;
+    const filter = document.querySelector('#filter');
+    filter.value = listFilter;
+    filter.onchange = () => { listFilter = filter.value; paintList(false, true); document.querySelector('#filter').focus(); };
+    const tbody = main.querySelector('[data-resto-order-tbody]');
+    const info = main.querySelector('[data-resto-order-info]');
+    const pager = main.querySelector('[data-resto-order-pager]');
+    const totalEl = main.querySelector('[data-resto-order-total]');
+
+    function paintOrdersTable() {
+      const q = query.trim().toLowerCase();
+      const matched = q
+        ? filtered.filter(o => `${o.id} ${o.item || ''} ${o.recipient?.name ?? o.recipientName ?? ''} ${o.destinationName || ''}`.toLowerCase().includes(q))
+        : filtered;
+      const total = matched.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      currentPage = Math.min(currentPage, totalPages);
+      const start = (currentPage - 1) * pageSize;
+      const slice = matched.slice(start, start + pageSize);
+      totalEl.textContent = String(filtered.length);
+      info.textContent = total ? `Menampilkan ${start + 1}–${start + slice.length} dari ${total} pesanan` : 'Tidak ada pesanan';
+      tbody.innerHTML = slice.length ? slice.map(o => `<tr>
+        <td><div class="datatable-address"><strong>${esc(o.id)}</strong><small>${date.format(new Date(o.createdAt))}</small></div></td>
+        <td><div class="datatable-address"><span>${esc(o.item || 'NerapakFood')}</span>${o.courier ? `<small>Driver: ${esc(o.courier)}</small>` : ''}</div></td>
+        <td><div class="datatable-address"><span>${esc(o.recipient?.name ?? o.recipientName ?? '—')}</span>${o.destinationName ? `<small>${esc(o.destinationName)}</small>` : ''}</div></td>
+        <td><strong>${rupiah(o.foodSubtotal ?? o.total)}</strong></td>
+        <td><span class="badge ${o.status}">${orderStatus(o)}</span></td>
+        <td><div class="datatable-actions"><button class="secondary" type="button" data-open-resto-order="${o.id}">Detail</button></div></td>
+      </tr>`).join('') : `<tr><td colspan="6" class="datatable-empty">Belum ada pesanan yang cocok.</td></tr>`;
+      pager.innerHTML = totalPages > 1 ? Array.from({ length: totalPages }, (_, i) => i + 1)
+        .map(p => `<button type="button" class="datatable-page${p === currentPage ? ' active' : ''}" data-resto-order-page="${p}">${p}</button>`).join('') : '';
+    }
+
+    tbody.onclick = event => {
+      const btn = event.target.closest('[data-open-resto-order]');
+      if (!btn) return;
+      const order = state?.orders.find(o => o.id === btn.dataset.openRestoOrder);
+      if (order) renderDetails(order);
+    };
+    pager.onclick = event => {
+      const btn = event.target.closest('[data-resto-order-page]');
+      if (!btn) return;
+      currentPage = Number(btn.dataset.restoOrderPage);
+      paintOrdersTable();
+    };
+    main.querySelector('#resto-order-search').addEventListener('input', e => {
+      query = e.target.value;
+      currentPage = 1;
+      paintOrdersTable();
+    });
+    main.querySelector('#resto-order-size').addEventListener('change', e => {
+      pageSize = Number(e.target.value);
+      currentPage = 1;
+      paintOrdersTable();
+    });
+    paintOrdersTable();
+    if (first) main.focus({ preventScroll: true });
+    return;
+  }
   main.innerHTML = `${heading(title, help, action)}${stats ? `<div class="stats">${stats}</div>` : ''}
     <section class="card orders-card${animateRows ? ' list-enter' : ''}"><div class="orders-head"><h2>Daftar pesanan</h2><label class="filter"><span>Status</span><select id="filter"><option value="all">Semua</option><option value="waiting">Antrean</option><option value="active">Aktif</option><option value="done">Riwayat</option></select></label></div><div>${orderRows(filtered)}</div></section>`;
   const filter = document.querySelector('#filter');
@@ -1265,7 +1580,7 @@ function renderDetails(order) {
   const role = pages[page][0];
   const ride = order.service === 'ride';
   const isFood = order.service === 'food';
-  const driverLabel = ride ? 'pengemudi' : 'kurir';
+  const driverLabel = 'driver';
   const buttons = [];
   const { status: progress } = order;
   const showTracking = role === 'kurir' && order.chatAvailable && ['assigned', 'delivering'].includes(progress);
@@ -1426,19 +1741,19 @@ function paintInbox() {
           <small>${esc(thread.item)} · ${thread.orderId}</small><span>${esc(preview)}</span></span>
         ${thread.unread ? `<span class="chat-unread thread-unread" aria-label="${thread.unread} pesan belum dibaca">${badgeCount(thread.unread)}</span>` : ''}
       </a>`;
-    }).join('') : '<p class="inbox-empty">Percakapan akan muncul setelah pesanan diambil kurir.</p>';
+    }).join('') : '<p class="inbox-empty">Percakapan akan muncul setelah pesanan diambil driver.</p>';
     if (focused) [...list.querySelectorAll('a')].find(link => link.getAttribute('href') === focused)?.focus();
   }
   if (selected) {
     if (panel.dataset.courierId !== selected.courierId || panel.dataset.orderId !== selected.orderId) renderChat(selected, panel);
-    const service = selected.service === 'ride' ? pages.ride[1] : pages.pesan[1];
+    const service = serviceLabel(selected.service);
     panel.querySelector('.chat-header h2').textContent = selected.plateNumber ? `${selected.peerName} | ${selected.plateNumber}` : selected.peerName;
     panel.querySelector('.chat-header p').textContent = `${service} · ${selected.orderId}`;
   } else {
     clearInterval(chatRefresh);
     delete panel.dataset.courierId;
     delete panel.dataset.orderId;
-    panel.innerHTML = chatThreadId ? `<a class="secondary" href="#chat">Kembali ke chat</a>
+    panel.innerHTML = chatThreadId ? `<a class="secondary food-back-home food-back-icon" href="#chat" aria-label="Kembali ke chat">${icon('back', 18)}</a>
       <p class="inbox-empty">${chatInbox ? 'Percakapan tidak tersedia.' : 'Memuat percakapan…'}</p>`
       : '<p class="inbox-empty">Pilih percakapan untuk membuka pesan.</p>';
   }
@@ -1446,12 +1761,13 @@ function paintInbox() {
 
 function renderChat(thread, panel) {
   clearInterval(chatRefresh);
+  document.title = `Chat · ${thread.orderId} · NerapakYou`;
   const peer = user.role === 'kurir' ? 'pemesan' : 'kurir';
   const path = '/api/orders/' + thread.orderId + '/messages';
   const userId = user.id;
   panel.dataset.courierId = thread.courierId;
   panel.dataset.orderId = thread.orderId;
-  panel.innerHTML = `<header class="chat-header"><a class="secondary chat-back" href="#chat" aria-label="Kembali ke daftar percakapan">Kembali</a>
+  panel.innerHTML = `<header class="chat-header"><a class="secondary chat-back food-back-home food-back-icon" href="#chat" aria-label="Kembali ke daftar percakapan">${icon('back', 18)}</a>
     <div><h2></h2><p></p></div></header>
     <div class="chat-messages" role="log" aria-label="Pesan pesanan" tabindex="0"></div>
     <p class="chat-status" role="status">Memuat percakapan…</p>
@@ -1478,8 +1794,12 @@ function renderChat(thread, panel) {
   let attempt;
 
   function setComposer() {
-    textarea.disabled = submit.disabled = !canSend || sending;
+    textarea.disabled = !canSend;
+    submit.disabled = !canSend || sending;
   }
+  submit.onpointerdown = submit.onmousedown = event => {
+    if (document.activeElement === textarea) event.preventDefault();
+  };
   function endChat(message) {
     clearInterval(chatRefresh);
     canSend = false;
@@ -1509,7 +1829,7 @@ function renderChat(thread, panel) {
       const thread = await api(path);
       if (!active()) return;
       if (courierId !== thread.courierId) {
-        endChat('Kurir pesanan berubah.');
+        endChat('Driver pesanan berubah.');
         void refreshInbox(true);
         return;
       }
@@ -1547,6 +1867,7 @@ function renderChat(thread, panel) {
     if (!text) {
       errorLine.textContent = 'Tulis pesan sebelum mengirim.';
       errorLine.hidden = false;
+      textarea.focus();
       return;
     }
     if (attempt?.text !== text) attempt = { text, courierId, clientId: crypto.randomUUID() };
@@ -1579,7 +1900,7 @@ function renderChat(thread, panel) {
 function confirmAction(order, action, label, onUpdate) {
   const ride = order.service === 'ride';
   const isFood = order.service === 'food';
-  const driverLabel = ride ? 'pengemudi' : 'kurir';
+  const driverLabel = 'driver';
   const cash = `Saya sudah menerima ${rupiah(order.total)} tunai`;
   const checkbox = (name, text) => `<label class="check-field"><input required name="${name}" type="checkbox"> ${text}</label>`;
   const fields = {
@@ -1589,9 +1910,9 @@ function confirmAction(order, action, label, onUpdate) {
     issue: '<label class="field"><span>Alasan kendala</span><textarea name="reason" maxlength="300" required></textarea></label>',
     courierCancel: `${!ride && !isFood && ['delivering', 'issue'].includes(order.status) ? '<p>Setelah membatalkan pengiriman, kembalikan barang ke pengirim dan pilih Konfirmasi pengembalian.</p>' : ''}
       <label class="field"><span>Alasan pembatalan (opsional)</span><textarea name="reason" maxlength="300"></textarea></label>`,
-    assign: action === 'assign' ? `<label class="field"><span>${ride ? 'Pengemudi' : 'Kurir'} online</span><select required name="courierId"><option value="">Pilih ${driverLabel}</option>${state.couriers.filter(courier => courier.online).map(courier => `<option value="${courier.id}">${esc(courier.name)} · ${esc(courier.email)}</option>`).join('')}</select></label>` : ''
+    assign: action === 'assign' ? `<label class="field"><span>Driver online</span><select required name="courierId"><option value="">Pilih ${driverLabel}</option>${state.couriers.filter(courier => courier.online).map(courier => `<option value="${courier.id}">${esc(courier.name)} · ${esc(courier.email)}</option>`).join('')}</select></label>` : ''
   };
-  dialog.innerHTML = `<form id="action-form"><div class="dialog-heading"><div><p>${order.id}</p><h2>${esc(label)}</h2></div></div>${fields[action] || '<p>Konfirmasi untuk memperbarui status pesanan.</p>'}<div class="dialog-actions"><button type="button" class="secondary" id="back-detail">Kembali</button><button class="primary" type="submit">Konfirmasi</button></div><p class="form-error" role="alert" hidden></p></form>`;
+  dialog.innerHTML = `<form id="action-form"><div class="dialog-heading"><div><p>${order.id}</p><h2>${esc(label)}</h2></div></div>${fields[action] || '<p>Konfirmasi untuk memperbarui status pesanan.</p>'}<div class="dialog-actions"><button type="button" class="secondary food-back-home food-back-icon" id="back-detail" aria-label="Kembali ke detail pesanan">${icon('back', 18)}</button><button class="primary" type="submit">Konfirmasi</button></div><p class="form-error" role="alert" hidden></p></form>`;
   dialog.querySelector('#back-detail').onclick = () => onUpdate ? dialog.close() : renderDetails(order);
   const form = dialog.querySelector('form');
   form.onsubmit = async event => {
@@ -1632,7 +1953,7 @@ function courierPhoto(courier, lazy = false) {
 
 function courierPhotoField(courier) {
   const helpId = courier ? 'edit-courier-photo-format' : 'add-courier-photo-format';
-  return `<div class="courier-photo-field"><label class="field"><span>Foto kurir (opsional)</span>
+  return `<div class="courier-photo-field"><label class="field"><span>Foto driver (opsional)</span>
     <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" aria-describedby="${helpId}"></label>
     <p id="${helpId}" class="courier-photo-format">JPG, PNG, atau WebP. Maksimal 2 MB.</p>
     ${courier?.hasPhoto ? `<div class="courier-photo-current">${courierPhoto(courier)}<label class="check-field"><input type="checkbox" name="removePhoto"> Hapus foto saat ini</label></div>` : ''}</div>`;
@@ -1652,6 +1973,7 @@ async function courierFormData(form) {
   } else if (removePhoto) {
     data.photo = null;
   }
+  if (!data.password) delete data.password;
   return data;
 }
 
@@ -1660,51 +1982,143 @@ function courierRow(courier) {
   return `<div><div class="courier-info">${courierPhoto(courier, true)}<div><strong>${esc(courier.name)}</strong><small>${esc(courier.email)}</small>
     <small>${esc(courier.phone || 'Nomor ponsel belum diisi')}</small><small>${esc(vehicle || 'Data motor belum diisi')}</small></div></div>
     <span class="courier-actions"><span class="badge ${courier.online ? 'finished' : ''}">${courier.online ? 'Online' : 'Offline'}</span>
-    <button class="secondary" type="button" data-edit-courier="${courier.id}" aria-label="Edit kurir ${esc(courier.name)}">Edit</button></span></div>`;
+    <button class="secondary" type="button" data-edit-courier="${courier.id}" aria-label="Edit driver ${esc(courier.name)}">Edit</button></span></div>`;
 }
 
 function renderCouriers() {
-  main.innerHTML = `${heading('Akun kurir', 'Buat akun kurir dan lihat siapa yang sedang online.')}
-    <form id="courier-form" class="card tariff-card">${cardTitle('user', 'Tambah kurir')}
-    <div class="field-grid"><label class="field"><span>Nama</span><input name="name" maxlength="100" required></label>
-    <label class="field"><span>Email</span><input name="email" type="email" maxlength="254" required></label>
-    ${mobileField}
-    <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="new-password" ${newPasswordLimits} aria-describedby="courier-password-hint" required><small id="courier-password-hint" class="password-hint">${passwordHint}</small></label>
-    ${courierVehicleFields()}</div>
-    ${courierPhotoField()}
-    <p class="form-error" role="alert" hidden></p><button class="primary" type="submit">Buat akun kurir ${icon('plus', 17)}</button></form>
-    <section class="card courier-list"><h2>Daftar kurir</h2>${state.couriers.length ? state.couriers.map(courierRow).join('') : '<p>Belum ada akun kurir.</p>'}</section>`;
-  main.querySelector('.courier-list').onclick = event => {
-    const button = event.target.closest('[data-edit-courier]');
-    if (!button) return;
-    const courier = state.couriers.find(item => item.id === button.dataset.editCourier);
-    editCourier(courier, button.closest('div'));
-  };
-  main.querySelector('#courier-form').onsubmit = async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const button = form.querySelector('button');
-    const errorBox = form.querySelector('.form-error');
-    errorBox.hidden = true;
-    button.disabled = true;
-    try {
-      const courier = await api('/api/couriers', { data: await courierFormData(form) });
-      if (page === 'mitra' && user?.role === 'admin') {
-        state.couriers.push(courier);
-        renderCouriers();
-        notify('Akun kurir dibuat.');
-      }
-    } catch (error) {
-      errorBox.textContent = error.message;
-      errorBox.hidden = false;
-      button.disabled = false;
+  let query = '';
+  let currentPage = 1;
+  let pageSize = 5;
+
+  function paint() {
+    main.innerHTML = `${heading('Driver', 'Kelola akun driver, kendaraan, dan lihat siapa yang sedang online.', `<button type="button" class="primary" id="open-add-driver">${icon('plus', 17)} Tambah Driver</button>`)}
+      <section class="card orders-card food-datatable-card">
+        <div class="datatable-toolbar">
+          <h2>Daftar driver (<span data-driver-total>${state.couriers.length}</span>)</h2>
+          <div class="datatable-controls">
+            <input id="driver-table-search" type="search" value="${esc(query)}" placeholder="Cari nama, email, plat, motor…" maxlength="80">
+            <label class="filter"><span>Tampil</span>
+              <select id="driver-table-size"><option value="5"${pageSize === 5 ? ' selected' : ''}>5</option><option value="10"${pageSize === 10 ? ' selected' : ''}>10</option><option value="25"${pageSize === 25 ? ' selected' : ''}>25</option></select>
+            </label>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="food-datatable">
+            <thead><tr><th>Driver</th><th>Email &amp; Ponsel</th><th>Kendaraan</th><th>Status</th><th>Aksi</th></tr></thead>
+            <tbody data-driver-tbody></tbody>
+          </table>
+        </div>
+        <div class="datatable-footer">
+          <span class="datatable-info" data-driver-info></span>
+          <div class="datatable-pagination" data-driver-pager></div>
+        </div>
+      </section>`;
+
+    const tbody = main.querySelector('[data-driver-tbody]');
+    const info = main.querySelector('[data-driver-info]');
+    const pager = main.querySelector('[data-driver-pager]');
+    const totalEl = main.querySelector('[data-driver-total]');
+
+    function paintTable() {
+      const q = query.trim().toLowerCase();
+      const filtered = q
+        ? state.couriers.filter(c => `${c.name} ${c.email} ${c.phone || ''} ${c.plateNumber || ''} ${c.motorcycleType || ''}`.toLowerCase().includes(q))
+        : state.couriers;
+      const total = filtered.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      currentPage = Math.min(currentPage, totalPages);
+      const start = (currentPage - 1) * pageSize;
+      const slice = filtered.slice(start, start + pageSize);
+      totalEl.textContent = String(state.couriers.length);
+      info.textContent = total ? `Menampilkan ${start + 1}–${start + slice.length} dari ${total} driver` : 'Tidak ada driver';
+
+      tbody.innerHTML = slice.length ? slice.map(c => `<tr>
+        <td><div class="datatable-resto">${courierPhoto(c, true)}<div><strong>${esc(c.name)}</strong></div></div></td>
+        <td><div class="datatable-address"><span>${esc(c.email)}</span><small>${esc(c.phone || 'Nomor ponsel belum diisi')}</small></div></td>
+        <td><div class="datatable-address"><span>${esc(c.plateNumber || '—')}</span><small>${esc(c.motorcycleType || 'Data motor belum diisi')}</small></div></td>
+        <td><span class="badge ${c.online ? 'finished' : ''}">${c.online ? 'Online' : 'Offline'}</span></td>
+        <td><div class="datatable-actions"><button class="secondary" type="button" data-edit-courier="${c.id}" aria-label="Edit driver ${esc(c.name)}">Edit</button></div></td>
+      </tr>`).join('') : `<tr><td colspan="5" class="datatable-empty">${state.couriers.length ? 'Tidak ada driver yang cocok dengan pencarian.' : 'Belum ada akun driver.'}</td></tr>`;
+
+      pager.innerHTML = totalPages > 1 ? Array.from({ length: totalPages }, (_, i) => i + 1)
+        .map(p => `<button type="button" class="datatable-page${p === currentPage ? ' active' : ''}" data-driver-page="${p}">${p}</button>`).join('') : '';
     }
-  };
+
+    tbody.onclick = event => {
+      const button = event.target.closest('[data-edit-courier]');
+      if (!button) return;
+      const courier = state.couriers.find(item => item.id === button.dataset.editCourier);
+      editCourier(courier, paintTable);
+    };
+    pager.onclick = event => {
+      const btn = event.target.closest('[data-driver-page]');
+      if (!btn) return;
+      currentPage = Number(btn.dataset.driverPage);
+      paintTable();
+    };
+    main.querySelector('#driver-table-search').addEventListener('input', e => {
+      query = e.target.value;
+      currentPage = 1;
+      paintTable();
+    });
+    main.querySelector('#driver-table-size').addEventListener('change', e => {
+      pageSize = Number(e.target.value);
+      currentPage = 1;
+      paintTable();
+    });
+    main.querySelector('#open-add-driver').onclick = openAddCourierDialog;
+    paintTable();
+  }
+
+  function openAddCourierDialog() {
+    dialog.innerHTML = `<form id="courier-form">
+      <div class="dialog-heading"><div><p>Manajemen Driver</p><h2 id="courier-add-title">Tambah Driver</h2></div><button type="button" class="icon-button" data-close>${icon('close')}</button></div>
+      <div class="field-grid"><label class="field"><span>Nama</span><input name="name" maxlength="100" required></label>
+      <label class="field"><span>Email</span><input name="email" type="email" maxlength="254" required></label>
+      ${mobileField}
+      <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="new-password" ${newPasswordLimits} aria-describedby="courier-password-hint" required><small id="courier-password-hint" class="password-hint">${passwordHint}</small></label>
+      ${courierVehicleFields()}</div>
+      ${courierPhotoField()}
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close>Batal</button><button class="primary" type="submit">Buat akun driver ${icon('plus', 17)}</button></div>
+    </form>`;
+    dialog.setAttribute('aria-labelledby', 'courier-add-title');
+    dialog.addEventListener('close', () => dialog.removeAttribute('aria-labelledby'), { once: true });
+    dialog.querySelectorAll('[data-close]').forEach(btn => btn.onclick = () => dialog.close());
+    dialog.showModal();
+    const form = dialog.querySelector('#courier-form');
+    form.elements.name.focus();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('[type="submit"]');
+      const errorBox = form.querySelector('.form-error');
+      errorBox.hidden = true;
+      button.disabled = true;
+      try {
+        const courier = await api('/api/couriers', { data: await courierFormData(form) });
+        if (page === 'mitra' && user?.role === 'admin') {
+          state.couriers.unshift(courier);
+          currentPage = 1;
+          dialog.close();
+          paint();
+          notify('Akun driver dibuat.');
+        }
+      } catch (error) {
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+        button.disabled = false;
+      }
+    };
+  }
+
+  paint();
 }
 
-function editCourier(courier, row) {
-  dialog.innerHTML = `<form><div class="dialog-heading"><div><p>${esc(courier.name)} · ${esc(courier.email)}</p><h2 id="courier-edit-title">Edit kurir</h2></div></div>
-    <div class="field-grid">${mobileField}${courierVehicleFields(courier)}</div>${courierPhotoField(courier)}
+function editCourier(courier, onSaved) {
+  dialog.innerHTML = `<form><div class="dialog-heading"><div><p>${esc(courier.name)} · ${esc(courier.email)}</p><h2 id="courier-edit-title">Edit driver</h2></div></div>
+    <div class="field-grid">${mobileField}${courierVehicleFields(courier)}</div>
+    <label class="field food-desc-field"><span>Reset kata sandi (opsional)</span><input name="password" type="password" placeholder="Kosongkan jika tidak diubah" ${newPasswordLimits} autocomplete="new-password"></label>
+    ${courierPhotoField(courier)}
     <p class="form-error" role="alert" hidden></p>
     <div class="dialog-actions"><button type="button" class="secondary" data-cancel>Batal</button><button type="submit" class="primary">Simpan</button></div></form>`;
   dialog.setAttribute('aria-labelledby', 'courier-edit-title');
@@ -1726,13 +2140,121 @@ function editCourier(courier, row) {
     errorBox.hidden = true;
     try {
       const updated = await api('/api/couriers/' + courier.id, { data: await courierFormData(form) });
-      if (row.isConnected) {
-        Object.assign(courier, updated);
-        if (form.isConnected) dialog.close();
-        row.outerHTML = courierRow(courier);
-        main.querySelector(`[data-edit-courier="${courier.id}"]`)?.focus({ preventScroll: true });
-        notify('Data kurir disimpan.');
-      }
+      Object.assign(courier, updated);
+      if (form.isConnected) dialog.close();
+      onSaved?.();
+      main.querySelector(`[data-edit-courier="${courier.id}"]`)?.focus({ preventScroll: true });
+      notify('Data driver disimpan.');
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      button.disabled = false;
+    }
+  };
+}
+
+function renderCustomers(customers) {
+  let query = '';
+  let currentPage = 1;
+  let pageSize = 5;
+
+  main.innerHTML = `${heading('Customer', 'Lihat daftar akun customer dan reset kata sandi jika pengguna lupa.')}
+    <section class="card orders-card food-datatable-card">
+      <div class="datatable-toolbar">
+        <h2>Daftar customer (<span data-customer-total>${customers.length}</span>)</h2>
+        <div class="datatable-controls">
+          <input id="customer-table-search" type="search" placeholder="Cari nama, email, nomor ponsel…" maxlength="80">
+          <label class="filter"><span>Tampil</span>
+            <select id="customer-table-size"><option value="5" selected>5</option><option value="10">10</option><option value="25">25</option></select>
+          </label>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="food-datatable">
+          <thead><tr><th>Nama</th><th>Email</th><th>Nomor Ponsel</th><th>Aksi</th></tr></thead>
+          <tbody data-customer-tbody></tbody>
+        </table>
+      </div>
+      <div class="datatable-footer">
+        <span class="datatable-info" data-customer-info></span>
+        <div class="datatable-pagination" data-customer-pager></div>
+      </div>
+    </section>`;
+
+  const tbody = main.querySelector('[data-customer-tbody]');
+  const info = main.querySelector('[data-customer-info]');
+  const pager = main.querySelector('[data-customer-pager]');
+  const totalEl = main.querySelector('[data-customer-total]');
+
+  function paintTable() {
+    const q = query.trim().toLowerCase();
+    const filtered = q ? customers.filter(c => `${c.name} ${c.email} ${c.phone || ''}`.toLowerCase().includes(q)) : customers;
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    currentPage = Math.min(currentPage, totalPages);
+    const start = (currentPage - 1) * pageSize;
+    const slice = filtered.slice(start, start + pageSize);
+    totalEl.textContent = String(customers.length);
+    info.textContent = total ? `Menampilkan ${start + 1}–${start + slice.length} dari ${total} customer` : 'Tidak ada customer';
+
+    tbody.innerHTML = slice.length ? slice.map(c => `<tr>
+      <td><strong>${esc(c.name)}</strong></td>
+      <td>${esc(c.email)}</td>
+      <td>${esc(c.phone || '—')}</td>
+      <td><div class="datatable-actions"><button class="secondary" type="button" data-reset-customer="${c.id}">Reset sandi</button></div></td>
+    </tr>`).join('') : `<tr><td colspan="4" class="datatable-empty">${customers.length ? 'Tidak ada akun customer yang cocok.' : 'Belum ada akun customer.'}</td></tr>`;
+
+    pager.innerHTML = totalPages > 1 ? Array.from({ length: totalPages }, (_, i) => i + 1)
+      .map(p => `<button type="button" class="datatable-page${p === currentPage ? ' active' : ''}" data-customer-page="${p}">${p}</button>`).join('') : '';
+  }
+
+  tbody.onclick = event => {
+    const btn = event.target.closest('[data-reset-customer]');
+    if (!btn) return;
+    openResetCustomerPasswordDialog(customers.find(c => c.id === btn.dataset.resetCustomer));
+  };
+  pager.onclick = event => {
+    const btn = event.target.closest('[data-customer-page]');
+    if (!btn) return;
+    currentPage = Number(btn.dataset.customerPage);
+    paintTable();
+  };
+  main.querySelector('#customer-table-search').addEventListener('input', e => {
+    query = e.target.value;
+    currentPage = 1;
+    paintTable();
+  });
+  main.querySelector('#customer-table-size').addEventListener('change', e => {
+    pageSize = Number(e.target.value);
+    currentPage = 1;
+    paintTable();
+  });
+  paintTable();
+}
+
+function openResetCustomerPasswordDialog(customer) {
+  if (!customer) return;
+  dialog.innerHTML = `<form id="reset-customer-form" class="password-form">
+    <div class="dialog-heading"><div><p>${esc(customer.name)} · ${esc(customer.email)}</p><h2>Reset kata sandi customer</h2></div><button type="button" class="icon-button" data-close>${icon('close')}</button></div>
+    <label class="field"><span>Kata sandi baru</span><input name="password" type="password" ${newPasswordLimits} autocomplete="new-password" required></label>
+    <p class="password-hint">${passwordHint}</p>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" class="secondary" data-close>Batal</button><button class="primary" type="submit">Simpan kata sandi</button></div>
+  </form>`;
+  const form = dialog.querySelector('#reset-customer-form');
+  dialog.querySelectorAll('[data-close]').forEach(btn => btn.onclick = () => dialog.close());
+  dialog.showModal();
+  form.elements.password.focus();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type="submit"]');
+    const errorBox = form.querySelector('.form-error');
+    errorBox.hidden = true;
+    button.disabled = true;
+    try {
+      await api(`/api/customers/${customer.id}/password`, { data: { password: form.elements.password.value } });
+      dialog.close();
+      notify(`Kata sandi ${customer.name} berhasil direset.`);
     } catch (error) {
       errorBox.textContent = error.message;
       errorBox.hidden = false;
@@ -1744,7 +2266,7 @@ function editCourier(courier, row) {
 function renderTariff() {
   const { settings } = state;
   const fields = [['base', 'Tarif dasar'], ['per_km', 'Tarif per kilometer'], ['minimum', 'Tarif minimum']];
-  main.innerHTML = `${heading('Pengaturan tarif', 'Atur tarif untuk NerapakSend dan NerapakRide.')}
+  main.innerHTML = `${heading('Pengaturan Tarif', 'Atur tarif untuk NerapakSend dan NerapakRide.')}
     <form id="tariff" class="card tariff-card">${cardTitle('sliders', 'Tarif berdasarkan jarak', 'Total mengikuti tarif dasar dan jarak, dengan batas tarif minimum, lalu dibulatkan ke atas ke kelipatan Rp500.')}
       <div class="field-grid">${fields.map(([key, label]) => `<label class="field"><span>${label} (Rp)</span><input required name="${key}" type="number" min="${key === 'per_km' ? 1 : 0}" max="1000000" value="${settings[key]}"></label>`).join('')}</div>
       <button class="primary" type="submit">Simpan tarif ${icon('check', 18)}</button>
@@ -1844,7 +2366,18 @@ async function navigate(initialOrder) {
   if (destination === 'pesan' || destination === 'ride') return show(renderBooking);
   if (destination === 'food') return show(() => void foodUI.renderCustomerFood(restaurantId));
   if (destination === 'promo') return show(() => void foodUI.renderAdminBanners());
+  if (destination === 'kupon') return show(() => void couponsUI.renderAdminCoupons());
   if (destination === 'resto') return show(() => void foodUI.renderAdminRestaurants());
+  if (destination === 'pelanggan') {
+    show(() => { main.innerHTML = '<p role="status">Memuat akun customer…</p>'; }, false);
+    try {
+      const customers = await api('/api/customers');
+      if (seq === navSeq) show(() => renderCustomers(customers));
+    } catch (error) {
+      if (seq === navSeq) notify(error.message, true);
+    }
+    return;
+  }
   if (destination === 'restoMenu') return show(() => void foodUI.renderRestoMenus());
   if (destination === 'restoProfile') return show(() => void foodUI.renderRestoProfile());
   if (destination === 'beranda') return show(renderHome);

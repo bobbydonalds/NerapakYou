@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -51,7 +52,9 @@ test('NerapakFood supports admin restaurant registration, /resto portal menu man
   assert.match(await restoPage.text(), /NerapakYou/);
 
   const password = 'food-password-1';
-  await call('admin', 'login', { email: 'admin@food.test', password: adminPassword });
+  const { id: captchaId, svg } = await call('guest', 'captcha', null, 200, {}, '/admin');
+  const captchaAnswer = [...svg.matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(m => m[1]).join('');
+  await call('admin', 'login', { email: 'admin@food.test', password: adminPassword, captchaId, captchaAnswer });
   await call('customer', 'register', { name: 'Pemesan Food', email: 'buyer@food.test', phone: '081234567890', password }, 201);
   await call('admin', 'couriers', {
     name: 'Kurir Food', email: 'courier@food.test', phone: '081298765432', password,
@@ -196,4 +199,63 @@ test('NerapakFood supports admin restaurant registration, /resto portal menu man
   await call('admin', `food/restaurants/${restoB.id}/delete`, {});
   await call('restoB', 'my-restaurant', null, 401);
   assert.equal((await call('customer', 'food/catalog')).restaurants.length, 1);
+
+  // Contract duration: 3d, extend +7d (adds to remaining), custom date, and expiry enforcement
+  const contractResto = await call('admin', 'food/restaurants', {
+    name: 'Resto Kontrak', category: 'Bakso', address: 'Jl. Kontrak 1',
+    lat: places[0].lat, lon: places[0].lon, open: true,
+    username: 'resto.kontrak', password, contractDuration: '3d'
+  }, 201);
+  const firstExpiry = Date.parse(contractResto.contractExpiresAt);
+  assert.ok(firstExpiry > Date.now() + 2 * 86_400_000);
+
+  const extended = await call('admin', `food/restaurants/${contractResto.id}`, {
+    name: contractResto.name, category: contractResto.category, address: contractResto.address,
+    lat: contractResto.lat, lon: contractResto.lon, open: true, contractDuration: '7d'
+  });
+  const extendedExpiry = Date.parse(extended.contractExpiresAt);
+  assert.ok(Math.abs(extendedExpiry - firstExpiry - 7 * 86_400_000) < 5000);
+
+  // Custom date and /resto portal cannot self-extend contract
+  const customUpdated = await call('admin', `food/restaurants/${contractResto.id}`, {
+    name: contractResto.name, category: contractResto.category, address: contractResto.address,
+    lat: contractResto.lat, lon: contractResto.lon, open: true,
+    contractDuration: 'custom', contractCustomDate: '2035-12-31'
+  });
+  assert.equal(customUpdated.contractExpiresAt.slice(0, 10), '2035-12-31');
+
+  const unlimitedUpdated = await call('admin', `food/restaurants/${contractResto.id}`, {
+    name: contractResto.name, category: contractResto.category, address: contractResto.address,
+    lat: contractResto.lat, lon: contractResto.lon, open: true,
+    contractDuration: 'unlimited'
+  });
+  assert.equal(unlimitedUpdated.contractExpiresAt, null);
+  assert.equal(unlimitedUpdated.contractActive, true);
+
+  const selfResto = await call('restoA', 'food/my-restaurant', {
+    name: restoA.name, category: restoA.category, address: restoA.address,
+    lat: restoA.lat, lon: restoA.lon, open: true, contractDuration: '365d'
+  });
+  assert.equal(selfResto.contractExpiresAt, restoA.contractExpiresAt);
+
+  // Expired contract hides resto from catalog and blocks new orders
+  const expiredCheckDb = new DatabaseSync(file);
+  try {
+    expiredCheckDb.prepare('UPDATE restaurants SET contract_expires_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 60_000).toISOString(), restoA.id);
+  } finally {
+    expiredCheckDb.close();
+  }
+  const catalogAfterExpire = await call('customer', 'food/catalog');
+  assert.equal(catalogAfterExpire.restaurants.some(r => r.id === restoA.id), false);
+  const expiredQuote = await call('customer', 'quote', {
+    service: 'food',
+    from: { lat: restoA.lat, lon: restoA.lon, name: restoA.name, address: restoA.address },
+    to: places[1]
+  });
+  await call('customer', 'orders', {
+    service: 'food', quoteId: expiredQuote.id, restaurantId: restoA.id,
+    items: [{ menuId: menuA1.id, quantity: 1 }],
+    recipient: { name: 'Pemesan', phone: '081234567890' }
+  }, 409);
 });

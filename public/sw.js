@@ -7,16 +7,29 @@ function orderPath(orderId) {
 }
 
 self.addEventListener('push', event => {
-  let orderId;
-  try { orderId = event.data?.json()?.orderId; } catch { /* The chat inbox is the fallback. */ }
+  let payload = {};
+  try { payload = event.data?.json() || {}; } catch { /* The chat inbox is the fallback. */ }
+  const { orderId, driverFirstName, text } = payload;
   const path = orderPath(orderId);
-  event.waitUntil(self.registration.showNotification('Pesan baru di NerapakYou', {
-    body: 'Kurir mengirim pesan untuk pesanan Anda.',
-    icon: '/app-icon-192.png',
-    tag: 'nerapakyou-chat-' + (path.split('/').at(-1) || 'inbox'),
-    renotify: true,
-    data: { orderId }
-  }));
+  const sender = typeof driverFirstName === 'string' ? driverFirstName.trim() : '';
+  const message = typeof text === 'string' ? text.trim() : '';
+  const body = message
+    ? (sender ? `${sender}\n${message}` : message)
+    : (sender ? `${sender} mengirim pesan untuk pesanan Anda.` : 'Driver mengirim pesan untuk pesanan Anda.');
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const appVisible = windows.some(client =>
+      new URL(client.url).pathname === '/' && (client.visibilityState === 'visible' || client.focused)
+    );
+    if (appVisible) return;
+    await self.registration.showNotification('NerapakYou', {
+      body,
+      icon: '/app-icon-192.png',
+      tag: 'nerapakyou-chat-' + (path.split('/').at(-1) || 'inbox'),
+      renotify: true,
+      data: { orderId }
+    });
+  })());
 });
 
 self.addEventListener('notificationclick', event => {
